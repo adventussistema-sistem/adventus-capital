@@ -165,6 +165,36 @@ const DEFAULT_DESPESAS_CATEGORIAS = () => [
   { id: uid(), nome: "Outros", tipo: "variavel" },
 ];
 const DESPESA_TIPO_LABEL = { fixa: "Fixa", variavel: "Variável" };
+// categorias que o gerente pediu para medir o gasto de cada setor (o botão "Adicionar sugeridas" só cria as que faltam)
+const CATEGORIAS_DESPESA_SUGERIDAS = [
+  { nome: "Material de escritório", tipo: "variavel" },
+  { nome: "Material de limpeza", tipo: "variavel" },
+  { nome: "Bebidas quentes", tipo: "variavel" },
+  { nome: "Bebidas frias", tipo: "variavel" },
+  { nome: "Insumos", tipo: "variavel" },
+];
+
+// ---- despesas recorrentes: ao dar baixa, nasce o lançamento do mês seguinte ----
+function addMesISO(iso, n = 1) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const alvo = new Date(Date.UTC(y, m - 1 + n, 1));
+  const ultimo = new Date(Date.UTC(alvo.getUTCFullYear(), alvo.getUTCMonth() + 1, 0)).getUTCDate();
+  const p = (x) => String(x).padStart(2, "0");
+  return `${alvo.getUTCFullYear()}-${p(alvo.getUTCMonth() + 1)}-${p(Math.min(d, ultimo))}`;
+}
+const serieDespesa = (d) => d.serieId || d.id;
+// devolve o lançamento do mês seguinte (ou null se a despesa não é recorrente ou o mês seguinte já existe)
+function proximaRecorrente(despesas, d) {
+  if (!d || !d.recorrente || !d.dataVencimento) return null;
+  const venc = addMesISO(d.dataVencimento, 1);
+  const ym = venc.slice(0, 7);
+  const serie = serieDespesa(d);
+  const jaExiste = despesas.some((x) => x.id !== d.id && x.recorrente && x.dataVencimento && x.dataVencimento.slice(0, 7) === ym &&
+    (serieDespesa(x) === serie || (normTxt(x.descricao) === normTxt(d.descricao) && x.categoriaId === d.categoriaId)));
+  if (jaExiste) return null;
+  return { id: uid(), descricao: d.descricao, categoriaId: d.categoriaId, valor: d.valorVariavel ? 0 : Number(d.valor) || 0, dataVencimento: venc,
+    fornecedor: d.fornecedor || "", observacao: d.observacao || "", recorrente: true, valorVariavel: !!d.valorVariavel, serieId: serie, pago: false, dataPagamento: null, geradaAuto: true };
+}
 
 const DEFAULT_PREMIOS_ROLETA = () => [
   { id: uid(), nome: "Vale-presente R$ 50", emoji: "🎁", peso: 10, ativo: true, tipo: "premio", estoque: 0 },
@@ -690,7 +720,7 @@ function Paginacao({ pg, testid = "paginacao" }) {
 }
 
 // Carteira a receber: quanto está vencido, vence hoje, nos próximos 7 dias e depois — a soma sempre fecha com o total
-function CarteiraComposicao({ itens, ativo, onPick, testid = "carteira-composicao" }) {
+function CarteiraComposicao({ itens, ativo, onPick, testid = "carteira-composicao", titulo = "Carteira a receber", un = ["recebimento", "recebimentos"] }) {
   const abertos = itens.filter((r) => !r.recebido);
   const soma = (f) => abertos.filter(f).reduce((s, r) => s + (Number(r.valor) || 0), 0);
   const cont = (f) => abertos.filter(f).length;
@@ -707,9 +737,9 @@ function CarteiraComposicao({ itens, ativo, onPick, testid = "carteira-composica
   return (
     <div className="panel carteira" data-testid={testid}>
       <div className="section-head">
-        <h3 className="panel-title">Carteira a receber</h3>
+        <h3 className="panel-title">{titulo}</h3>
         <span className="muted">
-          Em aberto: <strong data-testid="carteira-total">{fmtBRL(total)}</strong> · {abertos.length} recebimento(s)
+          Em aberto: <strong data-testid="carteira-total">{fmtBRL(total)}</strong> · {abertos.length} {abertos.length === 1 ? un[0] : un[1]}
         </span>
       </div>
       <div className="carteira-bar" role="img" aria-label="Composição da carteira por vencimento">
@@ -736,7 +766,7 @@ function CarteiraComposicao({ itens, ativo, onPick, testid = "carteira-composica
               <span className="carteira-dot" style={{ background: b.cor }} />
               <span className="carteira-label">{b.label}</span>
               <strong className="num" style={{ color: b.id === "atrasado" && b.valor > 0 ? b.cor : undefined }}>{fmtBRL(b.valor)}</strong>
-              <small>{b.qtd} {b.qtd === 1 ? "recebimento" : "recebimentos"} · {pct(b.valor).toFixed(1).replace(".", ",")}%</small>
+              <small>{b.qtd} {b.qtd === 1 ? un[0] : un[1]} · {pct(b.valor).toFixed(1).replace(".", ",")}%</small>
             </Tagname>
           );
         })}
@@ -3947,7 +3977,7 @@ function DataConfirmBtn({ label, onConfirm }) {
   );
 }
 
-function DespesaForm({ db, editing, onSave, onCancel }) {
+function DespesaForm({ db, editing, onSave, onCancel, iniciarRecorrente = false }) {
   const [form, setForm] = useState(
     editing || {
       descricao: "",
@@ -3955,7 +3985,8 @@ function DespesaForm({ db, editing, onSave, onCancel }) {
       valor: "",
       dataVencimento: todayISO(),
       fornecedor: "",
-      recorrente: false,
+      recorrente: !!iniciarRecorrente,
+      valorVariavel: false,
       observacao: "",
     }
   );
@@ -3965,8 +3996,10 @@ function DespesaForm({ db, editing, onSave, onCancel }) {
       className="panel form-grid"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!form.descricao.trim() || !form.categoriaId || !form.valor || !form.dataVencimento) return;
-        onSave({ ...form, descricao: form.descricao.trim(), valor: Number(form.valor), pago: !!form.pago, dataPagamento: form.pago ? form.dataPagamento || form.dataVencimento : null });
+        if (!form.descricao.trim() || !form.categoriaId || !form.dataVencimento) return;
+        // valor é opcional: anotação sem valor fica como "A definir" até a conta chegar
+        const valor = form.valor === "" || form.valor === null || form.valor === undefined ? 0 : Number(form.valor) || 0;
+        onSave({ ...form, descricao: form.descricao.trim(), valor, pago: !!form.pago, dataPagamento: form.pago ? form.dataPagamento || form.dataVencimento : null });
       }}
     >
       <Field label="Descrição">
@@ -3982,8 +4015,8 @@ function DespesaForm({ db, editing, onSave, onCancel }) {
           ))}
         </Select>
       </Field>
-      <Field label="Valor">
-        <MoneyInput value={form.valor} onChange={(e) => setForm({ ...form, valor: e.target.value })} required />
+      <Field label="Valor (opcional)" hint="Deixe em branco se ainda não souber — fica como “A definir”">
+        <MoneyInput value={form.valor === 0 || form.valor === "0" ? "" : form.valor} onChange={(e) => setForm({ ...form, valor: e.target.value })} data-testid="despesa-valor" />
       </Field>
       <Field label="Data de vencimento">
         <TextInput type="date" value={form.dataVencimento} onChange={(e) => setForm({ ...form, dataVencimento: e.target.value })} required />
@@ -3998,6 +4031,12 @@ function DespesaForm({ db, editing, onSave, onCancel }) {
         <input type="checkbox" checked={!!form.recorrente} onChange={(e) => setForm({ ...form, recorrente: e.target.checked })} />
         <span>Despesa recorrente (se repete todo mês)</span>
       </label>
+      {form.recorrente && (
+        <label className="checkbox-row">
+          <input type="checkbox" checked={!!form.valorVariavel} onChange={(e) => setForm({ ...form, valorVariavel: e.target.checked })} data-testid="despesa-valor-variavel" />
+          <span>O valor muda todo mês (a próxima conta nasce “A definir”)</span>
+        </label>
+      )}
       <label className="checkbox-row">
         <input type="checkbox" checked={!!form.pago} onChange={(e) => setForm({ ...form, pago: e.target.checked, dataPagamento: form.dataPagamento || form.dataVencimento })} />
         <span>Já foi paga (lançamento retroativo)</span>
@@ -4019,7 +4058,7 @@ function DespesaForm({ db, editing, onSave, onCancel }) {
   );
 }
 
-function DespesasCategoriasList({ items, onAdd, onEdit, onDelete }) {
+function DespesasCategoriasList({ items, onAdd, onEdit, onDelete, onAddSugeridas }) {
   const blank = { nome: "", tipo: "variavel" };
   const [form, setForm] = useState(blank);
   const [editingId, setEditingId] = useState(null);
@@ -4051,6 +4090,14 @@ function DespesasCategoriasList({ items, onAdd, onEdit, onDelete }) {
           <Plus size={14} /> Adicionar
         </Btn>
       </form>
+      {onAddSugeridas && (
+        <p className="panel-note">
+          <button type="button" className="btn btn-ghost btn-sm" data-testid="cat-sugeridas" onClick={onAddSugeridas}>
+            Adicionar categorias sugeridas
+          </button>{" "}
+          Cria as que ainda não existem: {CATEGORIAS_DESPESA_SUGERIDAS.map((c) => c.nome).join(", ")}.
+        </p>
+      )}
       {items.length === 0 ? (
         <EmptyState text="Nenhuma categoria cadastrada ainda." />
       ) : (
@@ -4105,23 +4152,49 @@ function DespesasCategoriasList({ items, onAdd, onEdit, onDelete }) {
 function DespesasPage({ db, mutate }) {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [novaRec, setNovaRec] = useState(false);
   const [filter, setFilter] = useState("todos");
+  const [tipoFiltro, setTipoFiltro] = useState("todos"); // todos | recorrente | esporadica
+  const [agrupar, setAgrupar] = useState("mes"); // mes | tipo | categoria | nenhum
 
   const withStatus = (db.despesas || [])
     .map((d) => ({ ...d, status: despesaStatus(d) }))
     .sort((a, b) => a.dataVencimento.localeCompare(b.dataVencimento));
   const counts = withStatus.reduce((acc, d) => ({ ...acc, [d.status]: (acc[d.status] || 0) + 1 }), {});
-  const filtered = filter === "todos" ? withStatus.filter((d) => d.status !== "pago") : withStatus.filter((d) => d.status === filter);
+  const porStatus = filter === "todos" ? withStatus.filter((d) => d.status !== "pago") : withStatus.filter((d) => d.status === filter);
+  const nRec = porStatus.filter((d) => d.recorrente).length;
+  const filtered = tipoFiltro === "todos" ? porStatus : porStatus.filter((d) => (tipoFiltro === "recorrente" ? !!d.recorrente : !d.recorrente));
   const totalFiltrado = filtered.reduce((s, d) => s + (Number(d.valor) || 0), 0);
+  const semValor = filtered.filter((d) => !(Number(d.valor) > 0)).length;
 
-  const save = (data) => {
+  const save = (formData) => {
+    const { id: _id, status: _status, ...data } = formData; // nunca regrava o id nem o status calculado
     mutate((d) => {
-      if (editingId) return { ...d, despesas: d.despesas.map((x) => (x.id === editingId ? { ...x, ...data } : x)) };
-      return { ...d, despesas: [...d.despesas, { id: uid(), pago: false, dataPagamento: null, ...data }] };
+      if (editingId) {
+        const antes = d.despesas.find((x) => x.id === editingId);
+        let lista = d.despesas.map((x) => (x.id === editingId ? { ...x, ...data } : x));
+        const depois = lista.find((x) => x.id === editingId);
+        // baixa feita pela edição (lançamento retroativo) de uma recorrente: nasce o mês seguinte
+        const nova = antes && !antes.pago && depois && depois.pago ? proximaRecorrente(lista, depois) : null;
+        return { ...d, despesas: nova ? [...lista, nova] : lista };
+      }
+      const novoId = uid();
+      const item = { id: novoId, pago: false, dataPagamento: null, ...data, serieId: data.recorrente ? novoId : undefined };
+      const lista = [...d.despesas, item];
+      const nova = item.pago ? proximaRecorrente(lista, item) : null;
+      return { ...d, despesas: nova ? [...lista, nova] : lista };
     });
     setShowForm(false);
     setEditingId(null);
+    setNovaRec(false);
   };
+  const baixar = (d, data) =>
+    mutate((db2) => {
+      const lista = db2.despesas.map((x) => (x.id === d.id ? { ...x, pago: true, dataPagamento: data } : x));
+      const pago = lista.find((x) => x.id === d.id);
+      const nova = proximaRecorrente(lista, pago);
+      return { ...db2, despesas: nova ? [...lista, nova] : lista };
+    });
   const editing = editingId ? db.despesas.find((d) => d.id === editingId) : null;
 
   const filters = [
@@ -4133,13 +4206,28 @@ function DespesasPage({ db, mutate }) {
     { id: "pago", label: `Pagas (${counts.pago || 0})` },
   ];
 
+  // agrupamento no estilo da Agenda de recebimentos
+  const chaveGrupo = (d) => (agrupar === "mes" ? d.dataVencimento.slice(0, 7) : agrupar === "tipo" ? (d.recorrente ? "Recorrentes" : "Esporádicas") : despesaCategoriaNome(db, d.categoriaId));
+  const pg = usePagina(filtered, `${filter}|${tipoFiltro}|${agrupar}`, 50);
+  const grupos = agrupar !== "nenhum"
+    ? [...pg.fatia.reduce((m, d) => { const k = chaveGrupo(d); if (!m.has(k)) m.set(k, []); m.get(k).push(d); return m; }, new Map()).entries()]
+        .map(([k, itens]) => ({ chave: k, nome: agrupar === "mes" ? monthLabel(k) : k, itens }))
+    : [{ chave: "_", nome: null, itens: pg.fatia }];
+  const exportar = () => baixarCSV("despesas", ["Vencimento", "Descrição", "Tipo", "Categoria", "Fornecedor", "Valor", "Status", "Data do pagamento"],
+    filtered.map((d) => [fmtDateBR(d.dataVencimento), d.descricao, d.recorrente ? "Recorrente" : "Esporádica", despesaCategoriaNome(db, d.categoriaId), d.fornecedor || "", Number(d.valor) > 0 ? Number(d.valor) : "", DESPESA_STATUS_LABEL[d.status], d.dataPagamento ? fmtDateBR(d.dataPagamento) : ""]));
+
   return (
     <div>
       <div className="page-header">
         <h2>Despesas e contas a pagar</h2>
-        <Btn onClick={() => { setEditingId(null); setShowForm(!showForm || editingId !== null); }}>
-          <Plus size={14} /> Nova despesa
-        </Btn>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <Btn variant="ghost" data-testid="nova-recorrente" onClick={() => { setEditingId(null); setNovaRec(true); setShowForm(true); }}>
+            <Plus size={14} /> Nova recorrente
+          </Btn>
+          <Btn data-testid="nova-despesa" onClick={() => { setEditingId(null); setNovaRec(false); setShowForm(!showForm || editingId !== null || novaRec); }}>
+            <Plus size={14} /> Nova despesa
+          </Btn>
+        </div>
       </div>
 
       {(counts.atrasado || counts.hoje) && (
@@ -4153,77 +4241,110 @@ function DespesasPage({ db, mutate }) {
         </div>
       )}
 
-      {(showForm || editingId) && <DespesaForm db={db} editing={editing} onCancel={() => { setShowForm(false); setEditingId(null); }} onSave={save} />}
+      {(showForm || editingId) && (
+        <DespesaForm key={`${editingId || "nova"}-${novaRec}`} db={db} editing={editing} iniciarRecorrente={novaRec} onCancel={() => { setShowForm(false); setEditingId(null); setNovaRec(false); }} onSave={save} />
+      )}
+
+      <CarteiraComposicao
+        itens={withStatus.map((d) => ({ ...d, recebido: !!d.pago }))}
+        ativo={filter}
+        onPick={setFilter}
+        testid="despesas-carteira"
+        titulo="Contas a pagar"
+        un={["conta", "contas"]}
+      />
 
       <div className="subtabs">
         {filters.map((f) => (
-          <button key={f.id} className={`subtab ${filter === f.id ? "subtab-active" : ""}`} onClick={() => setFilter(f.id)}>
+          <button key={f.id} className={`subtab ${filter === f.id ? "subtab-active" : ""}`} data-filter={f.id} onClick={() => setFilter(f.id)}>
             {f.label}
           </button>
         ))}
       </div>
 
+      <div className="toolbar-row" data-testid="despesas-toolbar">
+        <div className="chip-row" role="group" aria-label="Tipo de despesa" data-testid="despesas-tipo">
+          <button type="button" className={`chip ${tipoFiltro === "todos" ? "chip-active" : ""}`} data-tipo="todos" onClick={() => setTipoFiltro("todos")}>Todas <b>{porStatus.length}</b></button>
+          <button type="button" className={`chip ${tipoFiltro === "recorrente" ? "chip-active" : ""}`} data-tipo="recorrente" onClick={() => setTipoFiltro("recorrente")}>Recorrentes <b>{nRec}</b></button>
+          <button type="button" className={`chip ${tipoFiltro === "esporadica" ? "chip-active" : ""}`} data-tipo="esporadica" onClick={() => setTipoFiltro("esporadica")}>Esporádicas <b>{porStatus.length - nRec}</b></button>
+        </div>
+        <label className="toolbar-field"><span>Agrupar por</span>
+          <Select value={agrupar} onChange={(e) => setAgrupar(e.target.value)} data-testid="despesas-agrupar">
+            <option value="mes">Mês de vencimento</option>
+            <option value="tipo">Recorrente / esporádica</option>
+            <option value="categoria">Categoria</option>
+            <option value="nenhum">Sem agrupar</option>
+          </Select>
+        </label>
+        <span className="muted toolbar-total">
+          {filtered.length} despesa(s) · Total: <strong data-testid="despesas-total">{fmtBRL(totalFiltrado)}</strong>
+          {semValor > 0 && <> · {semValor} sem valor definido</>}
+        </span>
+        <BtnExportar onClick={exportar} total={filtered.length} testid="despesas-exportar" />
+      </div>
+
       {filtered.length === 0 ? (
         <EmptyState text="Nenhuma despesa nesse filtro." />
       ) : (
-        <>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Vencimento</th>
-                <th>Descrição</th>
-                <th>Categoria</th>
-                <th>Fornecedor</th>
-                <th>Valor</th>
-                <th>Status</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((d) => (
-                <tr key={d.id}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Vencimento</th>
+              <th>Descrição</th>
+              <th>Categoria</th>
+              <th>Fornecedor</th>
+              <th>Valor</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {grupos.flatMap((g) => {
+              const sub = g.itens.reduce((t, d) => t + (Number(d.valor) || 0), 0);
+              const linhas = g.itens.map((d) => (
+                <tr key={d.id} data-despesa={d.descricao} data-tipo-linha={d.recorrente ? "recorrente" : "esporadica"}>
                   <td>{new Date(d.dataVencimento + "T00:00:00").toLocaleDateString("pt-BR")}</td>
                   <td>
-                    {d.descricao}
-                    {d.recorrente && <Tag>Recorrente</Tag>}
+                    {d.descricao} {d.recorrente ? <Tag tone="blue">Recorrente</Tag> : <Tag>Esporádica</Tag>}
                   </td>
                   <td>
                     <Tag tone={despesaCategoriaTipo(db, d.categoriaId) === "fixa" ? "brass" : null}>{despesaCategoriaNome(db, d.categoriaId)}</Tag>
                   </td>
                   <td>{d.fornecedor || "—"}</td>
-                  <td className="num">{fmtBRL(d.valor)}</td>
+                  <td className="num">{Number(d.valor) > 0 ? fmtBRL(d.valor) : <span className="muted" data-testid="a-definir">A definir</span>}</td>
                   <td>
                     <Tag tone={d.status === "atrasado" ? "negative" : d.status === "pago" ? "positive" : d.status === "hoje" ? "brass" : null}>
                       {DESPESA_STATUS_LABEL[d.status]}
                     </Tag>
                   </td>
                   <td className="actions">
-                    {!d.pago && (
-                      <DataConfirmBtn
-                        label="Marcar pago"
-                        onConfirm={(data) =>
-                          mutate((db2) => ({ ...db2, despesas: db2.despesas.map((x) => (x.id === d.id ? { ...x, pago: true, dataPagamento: data } : x)) }))
-                        }
-                      />
-                    )}
+                    {!d.pago && <DataConfirmBtn label="Marcar pago" onConfirm={(data) => baixar(d, data)} />}
                     <RowActions
-                      onEdit={() => { setEditingId(d.id); setShowForm(true); }}
+                      onEdit={() => { setEditingId(d.id); setNovaRec(false); setShowForm(true); }}
                       onDelete={() => mutate((db2) => ({ ...db2, despesas: db2.despesas.filter((x) => x.id !== d.id) }))}
                     />
                   </td>
                 </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td colSpan={4} className="strong">Total no filtro</td>
-                <td className="num strong">{fmtBRL(totalFiltrado)}</td>
-                <td colSpan={2}></td>
-              </tr>
-            </tfoot>
-          </table>
-        </>
+              ));
+              if (g.nome === null) return linhas;
+              return [
+                <tr key={"g-" + g.chave} className="group-row" data-grupo={g.chave}>
+                  <td colSpan={7}><strong>{g.nome}</strong> <span className="muted">· {g.itens.length} despesa(s) · {fmtBRL(sub)}</span></td>
+                </tr>,
+                ...linhas,
+              ];
+            })}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={4} className="strong">Total no filtro</td>
+              <td className="num strong">{fmtBRL(totalFiltrado)}</td>
+              <td colSpan={2}></td>
+            </tr>
+          </tfoot>
+        </table>
       )}
+      <Paginacao pg={pg} testid="despesas-pag" />
     </div>
   );
 }
@@ -4765,6 +4886,100 @@ function AuditoriaPanel({ db }) {
   );
 }
 
+// Relatório de despesas recorrentes: quanto custam por mês, quanto variam e o que está sem próximo lançamento
+function RecorrentesPanel({ db }) {
+  const hoje = todayISO();
+  const limite12 = addMesISO(hoje, -12);
+  const mapa = new Map();
+  (db.despesas || []).filter((d) => d.recorrente).forEach((d) => {
+    const k = normTxt(d.descricao) + "|" + (d.categoriaId || "");
+    if (!mapa.has(k)) mapa.set(k, []);
+    mapa.get(k).push(d);
+  });
+  const series = [...mapa.values()].map((its) => {
+    const ord = [...its].sort((a, b) => a.dataVencimento.localeCompare(b.dataVencimento));
+    const ultimo = ord[ord.length - 1];
+    const comValor = ord.filter((d) => Number(d.valor) > 0);
+    const pagas = ord.filter((d) => d.pago);
+    const pagasValor = pagas.filter((d) => Number(d.valor) > 0);
+    const ult3 = pagasValor.slice(-3);
+    const media3 = ult3.length ? ult3.reduce((t, d) => t + Number(d.valor), 0) / ult3.length : 0;
+    const ultimoValor = comValor.length ? Number(comValor[comValor.length - 1].valor) : 0;
+    const abertas = ord.filter((d) => !d.pago);
+    const proxima = abertas[0] || null;
+    const atrasada = abertas.some((d) => daysUntil(d.dataVencimento) < 0);
+    const total12 = pagas.filter((d) => (d.dataPagamento || d.dataVencimento) >= limite12).reduce((t, d) => t + (Number(d.valor) || 0), 0);
+    const ativa = abertas.length > 0 || pagas.some((d) => daysUntil(d.dataPagamento || d.dataVencimento) >= -45);
+    const estimativa = ultimo.valorVariavel && media3 > 0 ? media3 : ultimoValor;
+    const variacao = media3 > 0 && ultimoValor > 0 ? ((ultimoValor - media3) / media3) * 100 : null;
+    return { chave: normTxt(ultimo.descricao) + "|" + (ultimo.categoriaId || ""), descricao: ultimo.descricao, categoriaId: ultimo.categoriaId, dia: Number(ultimo.dataVencimento.slice(8, 10)), lancamentos: ord.length,
+      ultimoValor, media3, variacao, total12, proxima, atrasada, ativa, estimativa, variavel: !!ultimo.valorVariavel,
+      situacao: !ativa ? "Encerrada" : atrasada ? "Atrasada" : proxima ? "Em dia" : "Sem próximo lançamento" };
+  }).sort((a, b) => b.estimativa - a.estimativa);
+  const ativas = series.filter((x) => x.ativa);
+  const custoMensal = round2(ativas.reduce((t, x) => t + x.estimativa, 0));
+  const porCat = Object.values(ativas.reduce((m, x) => {
+    const nome = despesaCategoriaNome(db, x.categoriaId);
+    const g = (m[nome] = m[nome] || { nome, qtd: 0, valor: 0 });
+    g.qtd += 1; g.valor = round2(g.valor + x.estimativa);
+    return m;
+  }, {})).sort((a, b) => b.valor - a.valor);
+  const fmtP = (n) => n.toFixed(1).replace(".", ",") + "%";
+  const exportar = () => baixarCSV("despesas-recorrentes", ["Descrição", "Categoria", "Dia do vencimento", "Último valor", "Média dos últimos 3", "Variação do último (%)", "Estimativa mensal", "Pago nos últimos 12 meses", "Lançamentos", "Próximo vencimento", "Situação"],
+    series.map((x) => [x.descricao, despesaCategoriaNome(db, x.categoriaId), x.dia, x.ultimoValor || "", x.media3 || "", x.variacao === null ? "" : round2(x.variacao), x.estimativa || "", x.total12, x.lancamentos, x.proxima ? fmtDateBR(x.proxima.dataVencimento) : "", x.situacao]));
+  return (
+    <div data-testid="recorrentes">
+      <p className="panel-note">Todas as despesas marcadas como recorrentes, agrupadas pelo nome. A estimativa mensal usa o último valor informado (ou a média dos 3 últimos, nas contas em que o valor muda todo mês).</p>
+      {series.length === 0 ? (
+        <EmptyState text="Nenhuma despesa recorrente ainda. Use “Nova recorrente” em Despesas / Contas a pagar." />
+      ) : (
+        <>
+          <div className="cards-grid">
+            <div className="stat-card"><span className="stat-label">Recorrentes ativas</span><span className="stat-value" data-testid="rec-qtd">{ativas.length}</span></div>
+            <div className="stat-card stat-card-highlight"><span className="stat-label">Custo recorrente por mês (estimado)</span><span className="stat-value" data-testid="rec-custo">{fmtBRL(custoMensal)}</span></div>
+            <div className="stat-card"><span className="stat-label">Maior recorrente</span><span className="stat-value" data-testid="rec-maior">{ativas[0] ? `${ativas[0].descricao} · ${fmtBRL(ativas[0].estimativa)}` : "—"}</span></div>
+          </div>
+          <div className="toolbar-row"><span className="muted toolbar-total">{series.length} série(s) · {series.length - ativas.length} encerrada(s)</span><BtnExportar onClick={exportar} total={series.length} testid="rec-exportar" /></div>
+          <div className="table-scroll">
+            <table className="table">
+              <thead><tr><th>Descrição</th><th>Categoria</th><th>Vence dia</th><th>Último valor</th><th>Média (3 últ.)</th><th>Variação</th><th>Estimativa/mês</th><th>Pago em 12 meses</th><th>Próximo</th><th>Situação</th></tr></thead>
+              <tbody>
+                {series.map((x) => (
+                  <tr key={x.chave} data-rec={x.descricao}>
+                    <td className="strong">{x.descricao}{x.variavel && <> <Tag>Valor varia</Tag></>}</td>
+                    <td><Tag tone={despesaCategoriaTipo(db, x.categoriaId) === "fixa" ? "brass" : null}>{despesaCategoriaNome(db, x.categoriaId)}</Tag></td>
+                    <td className="num">{x.dia}</td>
+                    <td className="num">{x.ultimoValor > 0 ? fmtBRL(x.ultimoValor) : <span className="muted">A definir</span>}</td>
+                    <td className="num">{x.media3 > 0 ? fmtBRL(x.media3) : "—"}</td>
+                    <td className={`num ${x.variacao !== null && x.variacao > 10 ? "negative" : ""}`}>{x.variacao === null ? "—" : (x.variacao > 0 ? "+" : "") + fmtP(x.variacao)}</td>
+                    <td className="num strong">{x.estimativa > 0 ? fmtBRL(x.estimativa) : "—"}</td>
+                    <td className="num">{fmtBRL(x.total12)}</td>
+                    <td>{x.proxima ? fmtDateBR(x.proxima.dataVencimento) : "—"}</td>
+                    <td><Tag tone={x.situacao === "Atrasada" ? "negative" : x.situacao === "Em dia" ? "positive" : null}>{x.situacao}</Tag></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <h3 className="panel-title" style={{ marginTop: 18 }}>Recorrentes por categoria</h3>
+          <div className="table-scroll">
+            <table className="table">
+              <thead><tr><th>Categoria</th><th>Recorrentes</th><th>Estimativa/mês</th><th>% do total</th></tr></thead>
+              <tbody>
+                {porCat.map((g) => (
+                  <tr key={g.nome} data-rec-cat={g.nome}>
+                    <td className="strong">{g.nome}</td><td className="num">{g.qtd}</td><td className="num">{fmtBRL(g.valor)}</td><td className="num">{custoMensal > 0 ? fmtP((g.valor / custoMensal) * 100) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function FinanceiroPage({ db, mutate, user }) {
   const [tab, setTab] = useState("despesas");
   if (user.papel !== "diretora") {
@@ -4772,6 +4987,7 @@ function FinanceiroPage({ db, mutate, user }) {
   }
   const tabs = [
     { id: "despesas", label: "Despesas / Contas a pagar", icon: Receipt },
+    { id: "recorrentes", label: "Recorrentes", icon: Receipt },
     { id: "categorias", label: "Categorias de despesa", icon: TagIcon },
     { id: "fluxo", label: "Fluxo de caixa", icon: Wallet },
     { id: "projecao", label: "Fluxo projetado", icon: Wallet },
@@ -4790,12 +5006,18 @@ function FinanceiroPage({ db, mutate, user }) {
         ))}
       </div>
       {tab === "despesas" && <DespesasPage db={db} mutate={mutate} />}
+      {tab === "recorrentes" && <RecorrentesPanel db={db} />}
       {tab === "categorias" && (
         <DespesasCategoriasList
           items={db.despesasCategorias || []}
           onAdd={(nome, tipo) => mutate((d) => ({ ...d, despesasCategorias: [...(d.despesasCategorias || []), { id: uid(), nome, tipo }] }))}
           onEdit={(id, patch) => mutate((d) => ({ ...d, despesasCategorias: (d.despesasCategorias || []).map((x) => (x.id === id ? { ...x, ...patch } : x)) }))}
           onDelete={(id) => mutate((d) => ({ ...d, despesasCategorias: (d.despesasCategorias || []).filter((x) => x.id !== id) }))}
+          onAddSugeridas={() => mutate((d) => {
+            const tem = new Set((d.despesasCategorias || []).map((c) => normTxt(c.nome)));
+            const novas = CATEGORIAS_DESPESA_SUGERIDAS.filter((c) => !tem.has(normTxt(c.nome))).map((c) => ({ id: uid(), ...c }));
+            return novas.length ? { ...d, despesasCategorias: [...(d.despesasCategorias || []), ...novas] } : d;
+          })}
         />
       )}
       {tab === "fluxo" && <FluxoCaixaPanel db={db} mutate={mutate} />}
@@ -10143,6 +10365,16 @@ export default function App({ authEmail, onSignOut } = {}) {
     }
     delete loaded.esforcoIndicadores;
     delete loaded.esforcoLancamentos;
+    // reparo: despesas com o mesmo id (bug antigo de edição) passam a ter ids próprios, para poderem ser baixadas/excluídas uma a uma
+    if (Array.isArray(loaded.despesas)) {
+      const vistos = new Set();
+      loaded.despesas = loaded.despesas.map((d) => {
+        if (!vistos.has(d.id)) { vistos.add(d.id); return d; }
+        const novo = { ...d, id: uid() };
+        vistos.add(novo.id);
+        return novo;
+      });
+    }
     // antiga regra de giros (por meta/super meta batida em R$) migra para giros extras equivalentes,
     // já que a nova roleta concede giros por XP acumulado / semana completa / topo do ranking.
     if (loaded.roleta && (loaded.roleta.girosPorMeta !== undefined || loaded.roleta.girosPorSuperMeta !== undefined)) {
