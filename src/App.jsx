@@ -4887,6 +4887,69 @@ function AuditoriaPanel({ db }) {
 }
 
 // Relatório de despesas recorrentes: quanto custam por mês, quanto variam e o que está sem próximo lançamento
+// Orçamento mensal por categoria (setor): meta x gasto do mês
+function OrcamentoPanel({ db, mutate }) {
+  const hoje = todayISO();
+  const [mes, setMes] = useState(hoje.slice(0, 7));
+  const [rascunho, setRascunho] = useState({});
+  const cats = db.despesasCategorias || [];
+  const gasto = (cid) => round2((db.despesas || []).filter((d) => d.categoriaId === cid && (d.dataVencimento || "").slice(0, 7) === mes).reduce((t, d) => t + (Number(d.valor) || 0), 0));
+  const pago = (cid) => round2((db.despesas || []).filter((d) => d.categoriaId === cid && d.pago && (d.dataVencimento || "").slice(0, 7) === mes).reduce((t, d) => t + (Number(d.valor) || 0), 0));
+  const linhas = cats.map((c) => {
+    const meta = Number(c.orcamento) || 0; const real = gasto(c.id);
+    const uso = meta > 0 ? (real / meta) * 100 : null;
+    return { c, meta, real, pago: pago(c.id), saldo: meta - real, uso, sit: meta <= 0 ? "Sem meta" : uso > 100 ? "Estourado" : uso >= 80 ? "Atenção" : "Dentro" };
+  }).sort((a, b) => b.real - a.real);
+  const totMeta = round2(linhas.reduce((t, l) => t + l.meta, 0));
+  const totReal = round2(linhas.reduce((t, l) => t + l.real, 0));
+  const totSemMeta = round2(linhas.filter((l) => l.meta <= 0).reduce((t, l) => t + l.real, 0));
+  const fmtP = (n) => n.toFixed(1).replace(".", ",") + "%";
+  const salvar = (c, v) => {
+    const n = v === "" || v === undefined ? 0 : Number(v) || 0;
+    setRascunho((r) => { const { [c.id]: _x, ...resto } = r; return resto; });
+    if (n !== (Number(c.orcamento) || 0)) mutate((d) => ({ ...d, despesasCategorias: d.despesasCategorias.map((x) => (x.id === c.id ? { ...x, orcamento: n } : x)) }));
+  };
+  const exportar = () => baixarCSV("orcamento-" + mes, ["Categoria", "Tipo", "Orçado", "Gasto no mês (previsto + pago)", "Já pago", "Saldo", "Uso (%)", "Situação"],
+    linhas.map((l) => [l.c.nome, DESPESA_TIPO_LABEL[l.c.tipo] || "", l.meta || "", l.real, l.pago, l.meta > 0 ? round2(l.saldo) : "", l.uso === null ? "" : round2(l.uso), l.sit]));
+  return (
+    <div data-testid="orcamento">
+      <p className="panel-note">Defina a meta mensal de cada categoria (setor). O gasto do mês soma todas as despesas com vencimento no mês, pagas ou não, para você enxergar o que está comprometido. A meta vale para todos os meses.</p>
+      <div className="toolbar-row">
+        <label className="toolbar-field"><span>Mês</span><input type="month" value={mes} onChange={(e) => e.target.value && setMes(e.target.value)} data-testid="orc-mes" /></label>
+        <span className="muted toolbar-total">{monthLabel(mes)}</span>
+        <BtnExportar onClick={exportar} total={linhas.length} testid="orc-exportar" />
+      </div>
+      <div className="cards-grid">
+        <div className="stat-card"><span className="stat-label">Orçado no mês</span><span className="stat-value" data-testid="orc-total-meta">{fmtBRL(totMeta)}</span></div>
+        <div className="stat-card stat-card-highlight"><span className="stat-label">Gasto no mês</span><span className="stat-value" data-testid="orc-total-real">{fmtBRL(totReal)}</span></div>
+        <div className="stat-card"><span className="stat-label">Gasto em categorias sem meta</span><span className="stat-value" data-testid="orc-sem-meta">{fmtBRL(totSemMeta)}</span></div>
+      </div>
+      {cats.length === 0 ? <EmptyState text="Cadastre categorias na aba Categorias de despesa." /> : (
+        <div className="table-scroll">
+          <table className="table">
+            <thead><tr><th>Categoria</th><th>Meta mensal</th><th>Gasto no mês</th><th>Já pago</th><th>Saldo</th><th>Uso</th><th>Situação</th></tr></thead>
+            <tbody>
+              {linhas.map((l) => (
+                <tr key={l.c.id} data-orc={l.c.nome}>
+                  <td className="strong">{l.c.nome} <Tag tone={l.c.tipo === "fixa" ? "brass" : null}>{DESPESA_TIPO_LABEL[l.c.tipo]}</Tag></td>
+                  <td><MoneyInput value={rascunho[l.c.id] !== undefined ? rascunho[l.c.id] : l.meta > 0 ? l.meta : ""} placeholder="Sem meta"
+                    onChange={(e) => setRascunho((r) => ({ ...r, [l.c.id]: e.target.value }))} onBlur={() => rascunho[l.c.id] !== undefined && salvar(l.c, rascunho[l.c.id])} data-testid={"orc-meta-" + l.c.nome} style={{ maxWidth: 140 }} /></td>
+                  <td className="num">{fmtBRL(l.real)}</td>
+                  <td className="num">{fmtBRL(l.pago)}</td>
+                  <td className={`num ${l.meta > 0 && l.saldo < 0 ? "negative" : ""}`}>{l.meta > 0 ? fmtBRL(l.saldo) : "—"}</td>
+                  <td style={{ minWidth: 120 }}>{l.uso === null ? "—" : (<><div className="carteira-bar" style={{ height: 6 }}><span style={{ width: Math.min(100, l.uso) + "%", background: l.uso > 100 ? "#B0413E" : l.uso >= 80 ? "#B8892B" : "#2F7D4F" }} /></div><small>{fmtP(l.uso)}</small></>)}</td>
+                  <td><Tag tone={l.sit === "Estourado" ? "negative" : l.sit === "Atenção" ? "brass" : l.sit === "Dentro" ? "positive" : null}>{l.sit}</Tag></td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot><tr><td className="strong">Total</td><td className="num strong">{fmtBRL(totMeta)}</td><td className="num strong">{fmtBRL(totReal)}</td><td colSpan={4}></td></tr></tfoot>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RecorrentesPanel({ db }) {
   const hoje = todayISO();
   const limite12 = addMesISO(hoje, -12);
@@ -4988,6 +5051,7 @@ function FinanceiroPage({ db, mutate, user }) {
   const tabs = [
     { id: "despesas", label: "Despesas / Contas a pagar", icon: Receipt },
     { id: "recorrentes", label: "Recorrentes", icon: Receipt },
+    { id: "orcamento", label: "Orçamento por categoria", icon: Scale },
     { id: "categorias", label: "Categorias de despesa", icon: TagIcon },
     { id: "fluxo", label: "Fluxo de caixa", icon: Wallet },
     { id: "projecao", label: "Fluxo projetado", icon: Wallet },
@@ -5007,6 +5071,7 @@ function FinanceiroPage({ db, mutate, user }) {
       </div>
       {tab === "despesas" && <DespesasPage db={db} mutate={mutate} />}
       {tab === "recorrentes" && <RecorrentesPanel db={db} />}
+      {tab === "orcamento" && <OrcamentoPanel db={db} mutate={mutate} />}
       {tab === "categorias" && (
         <DespesasCategoriasList
           items={db.despesasCategorias || []}
