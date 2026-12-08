@@ -187,13 +187,14 @@ const serieDespesa = (d) => d.serieId || d.id;
 function proximaRecorrente(despesas, d) {
   if (!d || !d.recorrente || !d.dataVencimento) return null;
   const venc = addMesISO(d.dataVencimento, 1);
+  if (d.recorrenteAte && venc > d.recorrenteAte) return null; // custo com prazo: acabou
   const ym = venc.slice(0, 7);
   const serie = serieDespesa(d);
   const jaExiste = despesas.some((x) => x.id !== d.id && x.recorrente && x.dataVencimento && x.dataVencimento.slice(0, 7) === ym &&
     (serieDespesa(x) === serie || (normTxt(x.descricao) === normTxt(d.descricao) && x.categoriaId === d.categoriaId)));
   if (jaExiste) return null;
   return { id: uid(), descricao: d.descricao, categoriaId: d.categoriaId, valor: d.valorVariavel ? 0 : Number(d.valor) || 0, dataVencimento: venc,
-    fornecedor: d.fornecedor || "", observacao: d.observacao || "", recorrente: true, valorVariavel: !!d.valorVariavel, serieId: serie, pago: false, dataPagamento: null, geradaAuto: true };
+    fornecedor: d.fornecedor || "", observacao: d.observacao || "", recorrente: true, recorrenteAte: d.recorrenteAte || null, valorVariavel: !!d.valorVariavel, serieId: serie, pago: false, dataPagamento: null, geradaAuto: true };
 }
 
 const DEFAULT_PREMIOS_ROLETA = () => [
@@ -3987,9 +3988,11 @@ function DespesaForm({ db, editing, onSave, onCancel, iniciarRecorrente = false 
       fornecedor: "",
       recorrente: !!iniciarRecorrente,
       valorVariavel: false,
+      recorrenteAte: null,
       observacao: "",
     }
   );
+  const [prazo, setPrazo] = useState(editing && editing.recorrenteAte ? "ate" : "indeterminado");
 
   return (
     <form
@@ -3999,7 +4002,8 @@ function DespesaForm({ db, editing, onSave, onCancel, iniciarRecorrente = false 
         if (!form.descricao.trim() || !form.categoriaId || !form.dataVencimento) return;
         // valor é opcional: anotação sem valor fica como "A definir" até a conta chegar
         const valor = form.valor === "" || form.valor === null || form.valor === undefined ? 0 : Number(form.valor) || 0;
-        onSave({ ...form, descricao: form.descricao.trim(), valor, pago: !!form.pago, dataPagamento: form.pago ? form.dataPagamento || form.dataVencimento : null });
+        if (form.recorrente && prazo === "ate" && (!form.recorrenteAte || form.recorrenteAte < form.dataVencimento)) return;
+        onSave({ ...form, recorrenteAte: form.recorrente && prazo === "ate" ? form.recorrenteAte : null, descricao: form.descricao.trim(), valor, pago: !!form.pago, dataPagamento: form.pago ? form.dataPagamento || form.dataVencimento : null });
       }}
     >
       <Field label="Descrição">
@@ -4036,6 +4040,24 @@ function DespesaForm({ db, editing, onSave, onCancel, iniciarRecorrente = false 
           <input type="checkbox" checked={!!form.valorVariavel} onChange={(e) => setForm({ ...form, valorVariavel: e.target.checked })} data-testid="despesa-valor-variavel" />
           <span>O valor muda todo mês (a próxima conta nasce “A definir”)</span>
         </label>
+      )}
+      {form.recorrente && (
+        <Field label="Duração da recorrência" hint="Use “até uma data” para custos que não são eternos (contrato, parcelamento, projeto)">
+          <Select value={prazo} onChange={(e) => setPrazo(e.target.value)} data-testid="despesa-prazo">
+            <option value="indeterminado">Por tempo indeterminado</option>
+            <option value="ate">Até uma data</option>
+          </Select>
+        </Field>
+      )}
+      {form.recorrente && prazo === "ate" && (
+        <Field label="Última cobrança em" hint="Depois dessa data o sistema para de gerar o mês seguinte">
+          <TextInput type="date" min={form.dataVencimento} value={form.recorrenteAte || ""} onChange={(e) => setForm({ ...form, recorrenteAte: e.target.value })} required data-testid="despesa-ate" />
+          <span className="chip-row" style={{ marginTop: 6 }}>
+            {[3, 6, 12].map((n) => (
+              <button key={n} type="button" className="chip" data-testid={"prazo-" + n} onClick={() => setForm({ ...form, recorrenteAte: addMesISO(form.dataVencimento, n - 1) })}>{n} meses</button>
+            ))}
+          </span>
+        </Field>
       )}
       <label className="checkbox-row">
         <input type="checkbox" checked={!!form.pago} onChange={(e) => setForm({ ...form, pago: e.target.checked, dataPagamento: form.dataPagamento || form.dataVencimento })} />
@@ -4156,10 +4178,39 @@ function DespesasPage({ db, mutate }) {
   const [filter, setFilter] = useState("todos");
   const [tipoFiltro, setTipoFiltro] = useState("todos"); // todos | recorrente | esporadica
   const [agrupar, setAgrupar] = useState("mes"); // mes | tipo | categoria | nenhum
+  const F0 = { busca: "", cat: "", tipoCat: "", forn: "", de: "", ate: "", urg: "", prazo: "", valor: "", ordem: "urgente" };
+  const [fx, setFx] = useState(F0);
+  const setF = (k, v) => setFx((f) => ({ ...f, [k]: v }));
+  const fxAtivos = Object.keys(F0).filter((k) => k !== "ordem" && fx[k] !== "").length;
 
+  const dias = (d) => daysUntil(d.dataVencimento);
+  const passa = (d) => {
+    if (fx.busca && !normTxt(`${d.descricao} ${d.fornecedor || ""} ${d.observacao || ""}`).includes(normTxt(fx.busca))) return false;
+    if (fx.cat && d.categoriaId !== fx.cat) return false;
+    if (fx.tipoCat && despesaCategoriaTipo(db, d.categoriaId) !== fx.tipoCat) return false;
+    if (fx.forn && (d.fornecedor || "") !== fx.forn) return false;
+    if (fx.de && d.dataVencimento < fx.de) return false;
+    if (fx.ate && d.dataVencimento > fx.ate) return false;
+    if (fx.valor === "definir" && Number(d.valor) > 0) return false;
+    if (fx.valor === "valor" && !(Number(d.valor) > 0)) return false;
+    if (fx.prazo === "indeterminada" && !(d.recorrente && !d.recorrenteAte)) return false;
+    if (fx.prazo === "prazo" && !(d.recorrente && d.recorrenteAte)) return false;
+    if (fx.urg && !d.pago) {
+      const n = dias(d);
+      if (fx.urg === "atrasado" && !(n < 0)) return false;
+      if (fx.urg === "hoje" && n !== 0) return false;
+      if (fx.urg === "7" && !(n >= 0 && n <= 7)) return false;
+      if (fx.urg === "30" && !(n >= 0 && n <= 30)) return false;
+      if (fx.urg === "urgentes" && !(n <= 7)) return false;
+      if (fx.urg === "depois" && !(n > 30)) return false;
+    }
+    return true;
+  };
+  const fornecedores = [...new Set((db.despesas || []).map((d) => d.fornecedor).filter(Boolean))].sort();
   const withStatus = (db.despesas || [])
     .map((d) => ({ ...d, status: despesaStatus(d) }))
-    .sort((a, b) => a.dataVencimento.localeCompare(b.dataVencimento));
+    .filter(passa)
+    .sort((a, b) => fx.ordem === "valor" ? (Number(b.valor) || 0) - (Number(a.valor) || 0) : fx.ordem === "distante" ? b.dataVencimento.localeCompare(a.dataVencimento) : a.dataVencimento.localeCompare(b.dataVencimento));
   const counts = withStatus.reduce((acc, d) => ({ ...acc, [d.status]: (acc[d.status] || 0) + 1 }), {});
   const porStatus = filter === "todos" ? withStatus.filter((d) => d.status !== "pago") : withStatus.filter((d) => d.status === filter);
   const nRec = porStatus.filter((d) => d.recorrente).length;
@@ -4208,7 +4259,7 @@ function DespesasPage({ db, mutate }) {
 
   // agrupamento no estilo da Agenda de recebimentos
   const chaveGrupo = (d) => (agrupar === "mes" ? d.dataVencimento.slice(0, 7) : agrupar === "tipo" ? (d.recorrente ? "Recorrentes" : "Esporádicas") : despesaCategoriaNome(db, d.categoriaId));
-  const pg = usePagina(filtered, `${filter}|${tipoFiltro}|${agrupar}`, 50);
+  const pg = usePagina(filtered, `${filter}|${tipoFiltro}|${agrupar}|${JSON.stringify(fx)}`, 50);
   const grupos = agrupar !== "nenhum"
     ? [...pg.fatia.reduce((m, d) => { const k = chaveGrupo(d); if (!m.has(k)) m.set(k, []); m.get(k).push(d); return m; }, new Map()).entries()]
         .map(([k, itens]) => ({ chave: k, nome: agrupar === "mes" ? monthLabel(k) : k, itens }))
@@ -4262,6 +4313,58 @@ function DespesasPage({ db, mutate }) {
         ))}
       </div>
 
+      <FiltrosRecolhiveis ativos={fxAtivos} testid="despesas-filtros">
+        <div className="form-grid" style={{ alignItems: "end" }}>
+          <Field label="Buscar"><TextInput value={fx.busca} onChange={(e) => setF("busca", e.target.value)} placeholder="Descrição, fornecedor, observação" data-testid="f-busca" /></Field>
+          <Field label="Categoria">
+            <Select value={fx.cat} onChange={(e) => setF("cat", e.target.value)} data-testid="f-cat">
+              <option value="">Todas</option>
+              {(db.despesasCategorias || []).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+            </Select>
+          </Field>
+          <Field label="Tipo da categoria">
+            <Select value={fx.tipoCat} onChange={(e) => setF("tipoCat", e.target.value)} data-testid="f-tipocat">
+              <option value="">Todos</option><option value="fixa">Fixa</option><option value="variavel">Variável</option>
+            </Select>
+          </Field>
+          <Field label="Urgência">
+            <Select value={fx.urg} onChange={(e) => setF("urg", e.target.value)} data-testid="f-urg">
+              <option value="">Qualquer</option>
+              <option value="urgentes">Urgentes (atrasadas + próximos 7 dias)</option>
+              <option value="atrasado">Atrasadas</option>
+              <option value="hoje">Vencem hoje</option>
+              <option value="7">Próximos 7 dias</option>
+              <option value="30">Próximos 30 dias</option>
+              <option value="depois">Depois de 30 dias</option>
+            </Select>
+          </Field>
+          <Field label="Vencimento de"><TextInput type="date" value={fx.de} onChange={(e) => setF("de", e.target.value)} data-testid="f-de" /></Field>
+          <Field label="Vencimento até"><TextInput type="date" value={fx.ate} onChange={(e) => setF("ate", e.target.value)} data-testid="f-ate" /></Field>
+          <Field label="Fornecedor">
+            <Select value={fx.forn} onChange={(e) => setF("forn", e.target.value)} data-testid="f-forn">
+              <option value="">Todos</option>
+              {fornecedores.map((f) => <option key={f} value={f}>{f}</option>)}
+            </Select>
+          </Field>
+          <Field label="Recorrência">
+            <Select value={fx.prazo} onChange={(e) => setF("prazo", e.target.value)} data-testid="f-prazo">
+              <option value="">Todas</option><option value="indeterminada">Recorrente sem prazo</option><option value="prazo">Recorrente com prazo definido</option>
+            </Select>
+          </Field>
+          <Field label="Valor">
+            <Select value={fx.valor} onChange={(e) => setF("valor", e.target.value)} data-testid="f-valor">
+              <option value="">Todos</option><option value="valor">Com valor</option><option value="definir">A definir</option>
+            </Select>
+          </Field>
+          <Field label="Ordenar por">
+            <Select value={fx.ordem} onChange={(e) => setF("ordem", e.target.value)} data-testid="f-ordem">
+              <option value="urgente">Mais urgentes primeiro</option><option value="distante">Mais distantes primeiro</option><option value="valor">Maior valor primeiro</option>
+            </Select>
+          </Field>
+          <Btn type="button" variant="ghost" onClick={() => setFx(F0)} data-testid="f-limpar">Limpar filtros</Btn>
+        </div>
+      </FiltrosRecolhiveis>
+
       <div className="toolbar-row" data-testid="despesas-toolbar">
         <div className="chip-row" role="group" aria-label="Tipo de despesa" data-testid="despesas-tipo">
           <button type="button" className={`chip ${tipoFiltro === "todos" ? "chip-active" : ""}`} data-tipo="todos" onClick={() => setTipoFiltro("todos")}>Todas <b>{porStatus.length}</b></button>
@@ -4305,7 +4408,7 @@ function DespesasPage({ db, mutate }) {
                 <tr key={d.id} data-despesa={d.descricao} data-tipo-linha={d.recorrente ? "recorrente" : "esporadica"}>
                   <td>{new Date(d.dataVencimento + "T00:00:00").toLocaleDateString("pt-BR")}</td>
                   <td>
-                    {d.descricao} {d.recorrente ? <Tag tone="blue">Recorrente</Tag> : <Tag>Esporádica</Tag>}
+                    {d.descricao} {d.recorrente ? <Tag tone="blue">{d.recorrenteAte ? `Recorrente até ${monthLabel(d.recorrenteAte.slice(0, 7))}` : "Recorrente"}</Tag> : <Tag>Esporádica</Tag>}
                   </td>
                   <td>
                     <Tag tone={despesaCategoriaTipo(db, d.categoriaId) === "fixa" ? "brass" : null}>{despesaCategoriaNome(db, d.categoriaId)}</Tag>
@@ -4697,7 +4800,7 @@ function ProjecaoPanel({ db }) {
     const porCat = Object.fromEntries(CATEGORIAS_RECEBIMENTO.map((c) => [c, soma(ent.filter((r) => recebimentoCategoria(r) === c), (r) => r.valor)]));
     const sai = despAbertas.filter((d) => d.dataVencimento >= hoje && monthKey(d.dataVencimento) === ym);
     const lancadas = new Set((db.despesas || []).filter((d) => monthKey(d.dataVencimento) === ym).map(chaveDesp));
-    const proj = [...recorrentes.entries()].filter(([k, d]) => monthKey(d.dataVencimento) < ym && !lancadas.has(k));
+    const proj = [...recorrentes.entries()].filter(([k, d]) => monthKey(d.dataVencimento) < ym && !lancadas.has(k) && (!d.recorrenteAte || ym <= monthKey(d.recorrenteAte)));
     const saidaLanc = soma(sai, (d) => d.valor);
     const saidaProj = soma(proj, ([, d]) => d.valor);
     return { ym, porCat, entradas: soma(ent, (r) => r.valor), saidaLanc, saidaProj, saidas: round2(saidaLanc + saidaProj) };
@@ -4952,6 +5055,9 @@ function OrcamentoPanel({ db, mutate }) {
 
 function RecorrentesPanel({ db }) {
   const hoje = todayISO();
+  const [horizonte, setHorizonte] = useState(6);
+  const ym0 = hoje.slice(0, 7);
+  const mesesH = Array.from({ length: horizonte }, (_, i) => addMesISO(ym0 + "-01", i).slice(0, 7));
   const limite12 = addMesISO(hoje, -12);
   const mapa = new Map();
   (db.despesas || []).filter((d) => d.recorrente).forEach((d) => {
@@ -4974,12 +5080,20 @@ function RecorrentesPanel({ db }) {
     const total12 = pagas.filter((d) => (d.dataPagamento || d.dataVencimento) >= limite12).reduce((t, d) => t + (Number(d.valor) || 0), 0);
     const ativa = abertas.length > 0 || pagas.some((d) => daysUntil(d.dataPagamento || d.dataVencimento) >= -45);
     const estimativa = ultimo.valorVariavel && media3 > 0 ? media3 : ultimoValor;
+    const ate = ord.map((d) => d.recorrenteAte).filter(Boolean).sort().pop() || null;
+    const primeiroYm = ord[0].dataVencimento.slice(0, 7);
+    const mesesAtivos = mesesH.filter((m) => m >= primeiroYm && (!ate || m <= ate.slice(0, 7)));
+    const restantes = ate ? (ate.slice(0, 7) < ym0 ? 0 : monthsBetween(ym0, ate.slice(0, 7)).length) : null;
     const variacao = media3 > 0 && ultimoValor > 0 ? ((ultimoValor - media3) / media3) * 100 : null;
     return { chave: normTxt(ultimo.descricao) + "|" + (ultimo.categoriaId || ""), descricao: ultimo.descricao, categoriaId: ultimo.categoriaId, dia: Number(ultimo.dataVencimento.slice(8, 10)), lancamentos: ord.length,
-      ultimoValor, media3, variacao, total12, proxima, atrasada, ativa, estimativa, variavel: !!ultimo.valorVariavel,
-      situacao: !ativa ? "Encerrada" : atrasada ? "Atrasada" : proxima ? "Em dia" : "Sem próximo lançamento" };
+      ultimoValor, media3, variacao, total12, proxima, atrasada, ativa, estimativa, variavel: !!ultimo.valorVariavel, ate, mesesAtivos,
+      restantes,
+      custoPeriodo: round2(mesesAtivos.length * estimativa),
+      situacao: !ativa ? "Encerrada" : atrasada ? "Atrasada" : proxima ? "Em dia" : ate ? "Prazo cumprido" : "Sem próximo lançamento" };
   }).sort((a, b) => b.estimativa - a.estimativa);
-  const ativas = series.filter((x) => x.ativa);
+  const ativas = series.filter((x) => x.ativa && x.situacao !== "Prazo cumprido");
+  const custoPeriodo = round2(ativas.reduce((t, x) => t + x.custoPeriodo, 0));
+  const porMes = mesesH.map((m) => ({ m, v: round2(ativas.filter((x) => x.mesesAtivos.includes(m)).reduce((t, x) => t + x.estimativa, 0)) }));
   const custoMensal = round2(ativas.reduce((t, x) => t + x.estimativa, 0));
   const porCat = Object.values(ativas.reduce((m, x) => {
     const nome = despesaCategoriaNome(db, x.categoriaId);
@@ -4988,8 +5102,8 @@ function RecorrentesPanel({ db }) {
     return m;
   }, {})).sort((a, b) => b.valor - a.valor);
   const fmtP = (n) => n.toFixed(1).replace(".", ",") + "%";
-  const exportar = () => baixarCSV("despesas-recorrentes", ["Descrição", "Categoria", "Dia do vencimento", "Último valor", "Média dos últimos 3", "Variação do último (%)", "Estimativa mensal", "Pago nos últimos 12 meses", "Lançamentos", "Próximo vencimento", "Situação"],
-    series.map((x) => [x.descricao, despesaCategoriaNome(db, x.categoriaId), x.dia, x.ultimoValor || "", x.media3 || "", x.variacao === null ? "" : round2(x.variacao), x.estimativa || "", x.total12, x.lancamentos, x.proxima ? fmtDateBR(x.proxima.dataVencimento) : "", x.situacao]));
+  const exportar = () => baixarCSV("despesas-recorrentes", ["Descrição", "Categoria", "Dia do vencimento", "Último valor", "Média dos últimos 3", "Variação do último (%)", "Estimativa mensal", "Vai até", "Custo no período", "Pago nos últimos 12 meses", "Lançamentos", "Próximo vencimento", "Situação"],
+    series.map((x) => [x.descricao, despesaCategoriaNome(db, x.categoriaId), x.dia, x.ultimoValor || "", x.media3 || "", x.variacao === null ? "" : round2(x.variacao), x.estimativa || "", x.ate ? fmtDateBR(x.ate) : "Indeterminado", x.custoPeriodo, x.total12, x.lancamentos, x.proxima ? fmtDateBR(x.proxima.dataVencimento) : "", x.situacao]));
   return (
     <div data-testid="recorrentes">
       <p className="panel-note">Todas as despesas marcadas como recorrentes, agrupadas pelo nome. A estimativa mensal usa o último valor informado (ou a média dos 3 últimos, nas contas em que o valor muda todo mês).</p>
@@ -5000,12 +5114,19 @@ function RecorrentesPanel({ db }) {
           <div className="cards-grid">
             <div className="stat-card"><span className="stat-label">Recorrentes ativas</span><span className="stat-value" data-testid="rec-qtd">{ativas.length}</span></div>
             <div className="stat-card stat-card-highlight"><span className="stat-label">Custo recorrente por mês (estimado)</span><span className="stat-value" data-testid="rec-custo">{fmtBRL(custoMensal)}</span></div>
+            <div className="stat-card"><span className="stat-label">Custo previsto nos próximos {horizonte} meses</span><span className="stat-value" data-testid="rec-periodo">{fmtBRL(custoPeriodo)}</span></div>
             <div className="stat-card"><span className="stat-label">Maior recorrente</span><span className="stat-value" data-testid="rec-maior">{ativas[0] ? `${ativas[0].descricao} · ${fmtBRL(ativas[0].estimativa)}` : "—"}</span></div>
           </div>
-          <div className="toolbar-row"><span className="muted toolbar-total">{series.length} série(s) · {series.length - ativas.length} encerrada(s)</span><BtnExportar onClick={exportar} total={series.length} testid="rec-exportar" /></div>
+          <div className="toolbar-row">
+            <label className="toolbar-field"><span>Período de análise</span>
+              <Select value={horizonte} onChange={(e) => setHorizonte(Number(e.target.value))} data-testid="rec-horizonte">
+                {[3, 6, 9, 12, 24].map((n) => <option key={n} value={n}>Próximos {n} meses</option>)}
+              </Select>
+            </label>
+            <span className="muted toolbar-total">{series.length} série(s) · {series.length - ativas.length} encerrada(s)</span><BtnExportar onClick={exportar} total={series.length} testid="rec-exportar" /></div>
           <div className="table-scroll">
             <table className="table">
-              <thead><tr><th>Descrição</th><th>Categoria</th><th>Vence dia</th><th>Último valor</th><th>Média (3 últ.)</th><th>Variação</th><th>Estimativa/mês</th><th>Pago em 12 meses</th><th>Próximo</th><th>Situação</th></tr></thead>
+              <thead><tr><th>Descrição</th><th>Categoria</th><th>Vence dia</th><th>Último valor</th><th>Média (3 últ.)</th><th>Variação</th><th>Estimativa/mês</th><th>Vai até</th><th>Custo no período</th><th>Pago em 12 meses</th><th>Próximo</th><th>Situação</th></tr></thead>
               <tbody>
                 {series.map((x) => (
                   <tr key={x.chave} data-rec={x.descricao}>
@@ -5016,12 +5137,21 @@ function RecorrentesPanel({ db }) {
                     <td className="num">{x.media3 > 0 ? fmtBRL(x.media3) : "—"}</td>
                     <td className={`num ${x.variacao !== null && x.variacao > 10 ? "negative" : ""}`}>{x.variacao === null ? "—" : (x.variacao > 0 ? "+" : "") + fmtP(x.variacao)}</td>
                     <td className="num strong">{x.estimativa > 0 ? fmtBRL(x.estimativa) : "—"}</td>
+                    <td>{x.ate ? `${fmtDateBR(x.ate)}${x.restantes !== null ? ` (${x.restantes} ${x.restantes === 1 ? "mês" : "meses"})` : ""}` : <span className="muted">Indeterminado</span>}</td>
+                    <td className="num">{fmtBRL(x.custoPeriodo)}</td>
                     <td className="num">{fmtBRL(x.total12)}</td>
                     <td>{x.proxima ? fmtDateBR(x.proxima.dataVencimento) : "—"}</td>
                     <td><Tag tone={x.situacao === "Atrasada" ? "negative" : x.situacao === "Em dia" ? "positive" : null}>{x.situacao}</Tag></td>
                   </tr>
                 ))}
               </tbody>
+            </table>
+          </div>
+          <h3 className="panel-title" style={{ marginTop: 18 }}>Custo recorrente mês a mês</h3>
+          <div className="table-scroll">
+            <table className="table" data-testid="rec-por-mes">
+              <thead><tr>{porMes.map((x) => <th key={x.m}>{monthLabel(x.m)}</th>)}<th>Total</th></tr></thead>
+              <tbody><tr>{porMes.map((x) => <td key={x.m} className="num" data-mes={x.m}>{fmtBRL(x.v)}</td>)}<td className="num strong">{fmtBRL(custoPeriodo)}</td></tr></tbody>
             </table>
           </div>
           <h3 className="panel-title" style={{ marginTop: 18 }}>Recorrentes por categoria</h3>
