@@ -183,6 +183,78 @@ function addMesISO(iso, n = 1) {
   return `${alvo.getUTCFullYear()}-${p(alvo.getUTCMonth() + 1)}-${p(Math.min(d, ultimo))}`;
 }
 const serieDespesa = (d) => d.serieId || d.id;
+const ultimoDiaMes = (ym) => { const [y, m] = ym.split("-").map(Number); return `${ym}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`; };
+// meses futuros das recorrentes que ainda não viraram lançamento (só para visualizar — não grava nada)
+function gerarPrevistas(despesas, limite) {
+  const grupos = new Map();
+  despesas.filter((d) => d.recorrente && d.dataVencimento).forEach((d) => {
+    const k = normTxt(d.descricao) + "|" + (d.categoriaId || "");
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(d);
+  });
+  const out = [];
+  grupos.forEach((its, k) => {
+    const ord = [...its].sort((a, b) => a.dataVencimento.localeCompare(b.dataVencimento));
+    const primeiro = ord[0]; const ultimo = ord[ord.length - 1];
+    const ate = ord.map((d) => d.recorrenteAte).filter(Boolean).sort().pop() || null;
+    const existentes = new Set(ord.map((d) => d.dataVencimento.slice(0, 7)));
+    const [fy, fm] = primeiro.dataVencimento.split("-").map(Number); const [ly, lm] = ultimo.dataVencimento.split("-").map(Number);
+    const base = (ly - fy) * 12 + (lm - fm);
+    for (let i = 1; i <= 60; i++) {
+      const v = addMesISO(primeiro.dataVencimento, base + i);
+      if (v > limite || (ate && v > ate)) break;
+      if (existentes.has(v.slice(0, 7))) continue;
+      const valorRef = ultimo.valorVariavel ? 0 : Number(ultimo.valor) || 0;
+      out.push({ id: "prev-" + k + "-" + v, descricao: ultimo.descricao, categoriaId: ultimo.categoriaId, valor: valorRef, dataVencimento: v, fornecedor: ultimo.fornecedor || "",
+        observacao: ultimo.observacao || "", recorrente: true, recorrenteAte: ate, valorVariavel: !!ultimo.valorVariavel, pago: false, dataPagamento: null, previsto: true, status: "previsto" });
+    }
+  });
+  return out;
+}
+
+// gráficos das despesas filtradas: por categoria e por mês (recolhíveis para não poluir a tela)
+function GraficosDespesas({ itens, db }) {
+  const porCat = Object.values(itens.reduce((m, d) => {
+    const nome = despesaCategoriaNome(db, d.categoriaId); const g = (m[nome] = m[nome] || { nome, v: 0 }); g.v += Number(d.valor) || 0; return m;
+  }, {})).filter((g) => g.v > 0).sort((a, b) => b.v - a.v);
+  const top = porCat.slice(0, 8); const resto = porCat.slice(8).reduce((t, g) => t + g.v, 0);
+  if (resto > 0) top.push({ nome: "Outras", v: resto });
+  const totalCat = porCat.reduce((t, g) => t + g.v, 0);
+  const porMes = Object.values(itens.reduce((m, d) => {
+    const ym = d.dataVencimento.slice(0, 7); const g = (m[ym] = m[ym] || { ym, real: 0, prev: 0 });
+    if (d.previsto) g.prev += Number(d.valor) || 0; else g.real += Number(d.valor) || 0; return m;
+  }, {})).sort((a, b) => a.ym.localeCompare(b.ym)).slice(0, 24);
+  const maxMes = Math.max(1, ...porMes.map((g) => g.real + g.prev));
+  const temPrev = porMes.some((g) => g.prev > 0);
+  if (totalCat <= 0) return <p className="muted" data-testid="graficos-vazio">Sem valores para mostrar nos gráficos com os filtros atuais.</p>;
+  return (
+    <div className="panel" data-testid="graficos-despesas" style={{ display: "grid", gap: 20, gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))" }}>
+      <div>
+        <h4 className="panel-title" style={{ fontSize: 14 }}>Gasto por categoria</h4>
+        {top.map((g) => (
+          <div key={g.nome} data-gcat={g.nome} style={{ margin: "6px 0" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><span>{g.nome}</span><span className="num">{fmtBRL(g.v)} · {((g.v / totalCat) * 100).toFixed(0)}%</span></div>
+            <div className="carteira-bar" style={{ height: 8 }}><span style={{ width: (g.v / top[0].v) * 100 + "%", background: "#14213D" }} /></div>
+          </div>
+        ))}
+      </div>
+      <div>
+        <h4 className="panel-title" style={{ fontSize: 14 }}>Gasto por mês{temPrev ? " (claro = previsto)" : ""}</h4>
+        <div style={{ display: "flex", alignItems: "flex-end", gap: 6, height: 140, overflowX: "auto" }} role="img" aria-label="Gasto por mês">
+          {porMes.map((g) => (
+            <div key={g.ym} data-gmes={g.ym} title={`${monthLabel(g.ym)}: ${fmtBRL(g.real + g.prev)}`} style={{ flex: "1 0 34px", display: "flex", flexDirection: "column", justifyContent: "flex-end", alignItems: "center", height: "100%" }}>
+              <div style={{ width: "100%", display: "flex", flexDirection: "column", justifyContent: "flex-end", height: "100px" }}>
+                <div style={{ height: (g.prev / maxMes) * 100 + "%", background: "#C9B27C" }} />
+                <div style={{ height: (g.real / maxMes) * 100 + "%", background: "#14213D" }} />
+              </div>
+              <small style={{ fontSize: 10 }}>{g.ym.slice(5)}/{g.ym.slice(2, 4)}</small>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 // devolve o lançamento do mês seguinte (ou null se a despesa não é recorrente ou o mês seguinte já existe)
 function proximaRecorrente(despesas, d) {
   if (!d || !d.recorrente || !d.dataVencimento) return null;
@@ -4178,6 +4250,8 @@ function DespesasPage({ db, mutate }) {
   const [filter, setFilter] = useState("todos");
   const [tipoFiltro, setTipoFiltro] = useState("todos"); // todos | recorrente | esporadica
   const [agrupar, setAgrupar] = useState("mes"); // mes | tipo | categoria | nenhum
+  const [prev, setPrev] = useState(false); // incluir meses futuros das recorrentes (previstos)
+  const [graf, setGraf] = useState(false);
   const F0 = { busca: "", cat: "", tipoCat: "", forn: "", de: "", ate: "", urg: "", prazo: "", valor: "", ordem: "urgente" };
   const [fx, setFx] = useState(F0);
   const setF = (k, v) => setFx((f) => ({ ...f, [k]: v }));
@@ -4207,14 +4281,25 @@ function DespesasPage({ db, mutate }) {
     return true;
   };
   const fornecedores = [...new Set((db.despesas || []).map((d) => d.fornecedor).filter(Boolean))].sort();
+  const ordenar = (a, b) => fx.ordem === "valor" ? (Number(b.valor) || 0) - (Number(a.valor) || 0) : fx.ordem === "distante" ? b.dataVencimento.localeCompare(a.dataVencimento) : a.dataVencimento.localeCompare(b.dataVencimento);
   const withStatus = (db.despesas || [])
     .map((d) => ({ ...d, status: despesaStatus(d) }))
     .filter(passa)
-    .sort((a, b) => fx.ordem === "valor" ? (Number(b.valor) || 0) - (Number(a.valor) || 0) : fx.ordem === "distante" ? b.dataVencimento.localeCompare(a.dataVencimento) : a.dataVencimento.localeCompare(b.dataVencimento));
+    .sort(ordenar);
+  const previstas = prev ? gerarPrevistas(db.despesas || [], fx.ate || addMesISO(todayISO(), 12)).filter(passa) : [];
+  const mostraPrev = previstas.length > 0 && (filter === "todos" || filter === "futuro");
+  const presets = [
+    { id: "mes", label: "Este mês", de: todayISO().slice(0, 7) + "-01", ate: ultimoDiaMes(todayISO().slice(0, 7)), prev: false },
+    ...[3, 6, 12].map((n) => ({ id: "p" + n, label: `Próximos ${n} meses`, de: todayISO().slice(0, 7) + "-01", ate: ultimoDiaMes(addMesISO(todayISO().slice(0, 7) + "-01", n - 1).slice(0, 7)), prev: true })),
+    { id: "fim", label: "Até o fim das recorrências", de: todayISO().slice(0, 7) + "-01", ate: (db.despesas || []).map((d) => d.recorrenteAte).filter(Boolean).sort().pop() || "", prev: true },
+    { id: "tudo", label: "Todo o período", de: "", ate: "", prev: false },
+  ];
   const counts = withStatus.reduce((acc, d) => ({ ...acc, [d.status]: (acc[d.status] || 0) + 1 }), {});
   const porStatus = filter === "todos" ? withStatus.filter((d) => d.status !== "pago") : withStatus.filter((d) => d.status === filter);
   const nRec = porStatus.filter((d) => d.recorrente).length;
-  const filtered = tipoFiltro === "todos" ? porStatus : porStatus.filter((d) => (tipoFiltro === "recorrente" ? !!d.recorrente : !d.recorrente));
+  const reais = tipoFiltro === "todos" ? porStatus : porStatus.filter((d) => (tipoFiltro === "recorrente" ? !!d.recorrente : !d.recorrente));
+  const filtered = mostraPrev && tipoFiltro !== "esporadica" ? [...reais, ...previstas].sort(ordenar) : reais;
+  const nPrev = filtered.filter((d) => d.previsto).length;
   const totalFiltrado = filtered.reduce((s, d) => s + (Number(d.valor) || 0), 0);
   const semValor = filtered.filter((d) => !(Number(d.valor) > 0)).length;
 
@@ -4265,7 +4350,7 @@ function DespesasPage({ db, mutate }) {
         .map(([k, itens]) => ({ chave: k, nome: agrupar === "mes" ? monthLabel(k) : k, itens }))
     : [{ chave: "_", nome: null, itens: pg.fatia }];
   const exportar = () => baixarCSV("despesas", ["Vencimento", "Descrição", "Tipo", "Categoria", "Fornecedor", "Valor", "Status", "Data do pagamento"],
-    filtered.map((d) => [fmtDateBR(d.dataVencimento), d.descricao, d.recorrente ? "Recorrente" : "Esporádica", despesaCategoriaNome(db, d.categoriaId), d.fornecedor || "", Number(d.valor) > 0 ? Number(d.valor) : "", DESPESA_STATUS_LABEL[d.status], d.dataPagamento ? fmtDateBR(d.dataPagamento) : ""]));
+    filtered.map((d) => [fmtDateBR(d.dataVencimento), d.descricao, d.recorrente ? "Recorrente" : "Esporádica", despesaCategoriaNome(db, d.categoriaId), d.fornecedor || "", Number(d.valor) > 0 ? Number(d.valor) : "", d.previsto ? "Prevista" : DESPESA_STATUS_LABEL[d.status], d.dataPagamento ? fmtDateBR(d.dataPagamento) : ""]));
 
   return (
     <div>
@@ -4361,8 +4446,18 @@ function DespesasPage({ db, mutate }) {
               <option value="urgente">Mais urgentes primeiro</option><option value="distante">Mais distantes primeiro</option><option value="valor">Maior valor primeiro</option>
             </Select>
           </Field>
-          <Btn type="button" variant="ghost" onClick={() => setFx(F0)} data-testid="f-limpar">Limpar filtros</Btn>
+          <Btn type="button" variant="ghost" onClick={() => { setFx(F0); setPrev(false); }} data-testid="f-limpar">Limpar filtros</Btn>
         </div>
+        <div className="chip-row" style={{ marginTop: 10 }} data-testid="f-periodos" role="group" aria-label="Períodos rápidos">
+          <span className="muted" style={{ marginRight: 6 }}>Período:</span>
+          {presets.map((pr) => (
+            <button key={pr.id} type="button" className="chip" data-preset={pr.id} onClick={() => { setFx((f) => ({ ...f, de: pr.de, ate: pr.ate })); setPrev(pr.prev); }}>{pr.label}</button>
+          ))}
+        </div>
+        <label className="checkbox-row" style={{ marginTop: 8 }}>
+          <input type="checkbox" checked={prev} onChange={(e) => setPrev(e.target.checked)} data-testid="f-previstas" />
+          <span>Incluir meses futuros das recorrentes (previstos, ainda não lançados)</span>
+        </label>
       </FiltrosRecolhiveis>
 
       <div className="toolbar-row" data-testid="despesas-toolbar">
@@ -4383,8 +4478,11 @@ function DespesasPage({ db, mutate }) {
           {filtered.length} despesa(s) · Total: <strong data-testid="despesas-total">{fmtBRL(totalFiltrado)}</strong>
           {semValor > 0 && <> · {semValor} sem valor definido</>}
         </span>
+        <Btn type="button" variant="ghost" onClick={() => setGraf(!graf)} data-testid="despesas-graficos-toggle"><BarChart3 size={14} /> {graf ? "Ocultar gráficos" : "Ver gráficos"}</Btn>
         <BtnExportar onClick={exportar} total={filtered.length} testid="despesas-exportar" />
       </div>
+      {nPrev > 0 && <p className="panel-note" data-testid="aviso-previstas">{nPrev} lançamento(s) previsto(s) das recorrentes aparecem em claro e entram no total. Eles só viram despesa de verdade quando o mês anterior é pago.</p>}
+      {graf && <GraficosDespesas itens={filtered} db={db} />}
 
       {filtered.length === 0 ? (
         <EmptyState text="Nenhuma despesa nesse filtro." />
@@ -4405,7 +4503,7 @@ function DespesasPage({ db, mutate }) {
             {grupos.flatMap((g) => {
               const sub = g.itens.reduce((t, d) => t + (Number(d.valor) || 0), 0);
               const linhas = g.itens.map((d) => (
-                <tr key={d.id} data-despesa={d.descricao} data-tipo-linha={d.recorrente ? "recorrente" : "esporadica"}>
+                <tr key={d.id} data-despesa={d.descricao} data-previsto={d.previsto ? "1" : undefined} data-tipo-linha={d.recorrente ? "recorrente" : "esporadica"} style={d.previsto ? { opacity: 0.6 } : undefined}>
                   <td>{new Date(d.dataVencimento + "T00:00:00").toLocaleDateString("pt-BR")}</td>
                   <td>
                     {d.descricao} {d.recorrente ? <Tag tone="blue">{d.recorrenteAte ? `Recorrente até ${monthLabel(d.recorrenteAte.slice(0, 7))}` : "Recorrente"}</Tag> : <Tag>Esporádica</Tag>}
@@ -4417,15 +4515,16 @@ function DespesasPage({ db, mutate }) {
                   <td className="num">{Number(d.valor) > 0 ? fmtBRL(d.valor) : <span className="muted" data-testid="a-definir">A definir</span>}</td>
                   <td>
                     <Tag tone={d.status === "atrasado" ? "negative" : d.status === "pago" ? "positive" : d.status === "hoje" ? "brass" : null}>
-                      {DESPESA_STATUS_LABEL[d.status]}
+                      {d.previsto ? "Prevista" : DESPESA_STATUS_LABEL[d.status]}
                     </Tag>
                   </td>
                   <td className="actions">
+                    {d.previsto ? <span className="muted">—</span> : (<>
                     {!d.pago && <DataConfirmBtn label="Marcar pago" onConfirm={(data) => baixar(d, data)} />}
                     <RowActions
                       onEdit={() => { setEditingId(d.id); setNovaRec(false); setShowForm(true); }}
                       onDelete={() => mutate((db2) => ({ ...db2, despesas: db2.despesas.filter((x) => x.id !== d.id) }))}
-                    />
+                    /></>)}
                   </td>
                 </tr>
               ));
@@ -5173,6 +5272,118 @@ function RecorrentesPanel({ db }) {
   );
 }
 
+// Extrato de gastos por período: como ficam as despesas (lançadas + previstas das recorrentes) entre duas datas
+function ExtratoGastosPanel({ db }) {
+  const hoje = todayISO();
+  const ymHoje = hoje.slice(0, 7);
+  const [de, setDe] = useState(ymHoje + "-01");
+  const [ate, setAte] = useState(ultimoDiaMes(addMesISO(ymHoje + "-01", 5).slice(0, 7)));
+  const [incPrev, setIncPrev] = useState(true);
+  const [cat, setCat] = useState("");
+  const [rec, setRec] = useState("");
+  const [sit, setSit] = useState("");
+  const rotulo = (d) => (d.previsto ? "Prevista" : d.pago ? "Paga" : despesaStatus(d) === "atrasado" ? "Atrasada" : "Em aberto");
+  const reais = (db.despesas || []).filter((d) => d.dataVencimento);
+  const todas = [...reais, ...(incPrev ? gerarPrevistas(db.despesas || [], ate) : [])]
+    .filter((d) => (!de || d.dataVencimento >= de) && (!ate || d.dataVencimento <= ate))
+    .filter((d) => !cat || d.categoriaId === cat)
+    .filter((d) => !rec || (rec === "recorrente" ? !!d.recorrente : !d.recorrente))
+    .filter((d) => { const r = rotulo(d); return !sit || (sit === "pagas" ? r === "Paga" : sit === "abertas" ? r === "Em aberto" || r === "Atrasada" : r === "Prevista"); })
+    .sort((a, b) => a.dataVencimento.localeCompare(b.dataVencimento) || a.descricao.localeCompare(b.descricao));
+  let acum = 0;
+  const linhas = todas.map((d) => { acum = round2(acum + (Number(d.valor) || 0)); return { ...d, rot: rotulo(d), acum }; });
+  const soma = (f) => round2(linhas.filter(f).reduce((t, d) => t + (Number(d.valor) || 0), 0));
+  const total = soma(() => true);
+  const pagas = soma((d) => d.rot === "Paga");
+  const abertas = soma((d) => d.rot === "Em aberto" || d.rot === "Atrasada");
+  const previstas = soma((d) => d.rot === "Prevista");
+  const totRec = soma((d) => d.recorrente);
+  const totEsp = soma((d) => !d.recorrente);
+  const aDefinir = linhas.filter((d) => !(Number(d.valor) > 0)).length;
+  const porCat = Object.values(linhas.reduce((m, d) => {
+    const nome = despesaCategoriaNome(db, d.categoriaId); const g = (m[nome] = m[nome] || { nome, qtd: 0, total: 0, rec: 0, esp: 0 });
+    const v = Number(d.valor) || 0; g.qtd += 1; g.total = round2(g.total + v); if (d.recorrente) g.rec = round2(g.rec + v); else g.esp = round2(g.esp + v); return m;
+  }, {})).sort((a, b) => b.total - a.total);
+  const meses = linhas.length ? monthsBetween(linhas[0].dataVencimento.slice(0, 7), linhas[linhas.length - 1].dataVencimento.slice(0, 7)) : [];
+  let ac2 = 0;
+  const porMes = meses.map((m) => {
+    const its = linhas.filter((d) => d.dataVencimento.slice(0, 7) === m);
+    const rc = round2(its.filter((d) => d.recorrente).reduce((t, d) => t + (Number(d.valor) || 0), 0));
+    const es = round2(its.filter((d) => !d.recorrente).reduce((t, d) => t + (Number(d.valor) || 0), 0));
+    ac2 = round2(ac2 + rc + es);
+    return { m, qtd: its.length, rc, es, tot: round2(rc + es), ac: ac2 };
+  });
+  const fmtP = (v) => (total > 0 ? ((v / total) * 100).toFixed(1).replace(".", ",") + "%" : "—");
+  const exportar = () => baixarCSV("extrato-gastos", ["Vencimento", "Descrição", "Categoria", "Tipo", "Fornecedor", "Situação", "Valor", "Acumulado"],
+    linhas.map((d) => [fmtDateBR(d.dataVencimento), d.descricao, despesaCategoriaNome(db, d.categoriaId), d.recorrente ? "Recorrente" : "Esporádica", d.fornecedor || "", d.rot, Number(d.valor) > 0 ? Number(d.valor) : "", d.acum]));
+  const preset = (n) => { setDe(ymHoje + "-01"); setAte(ultimoDiaMes(addMesISO(ymHoje + "-01", n - 1).slice(0, 7))); };
+  return (
+    <div data-testid="extrato-gastos">
+      <div className="no-print">
+        <p className="panel-note">Escolha o período para ver quanto vai custar: despesas já lançadas e, se marcado, os meses futuros das recorrentes. Serve para tirar o extrato dos gastos (CSV ou PDF).</p>
+        <div className="form-grid" style={{ alignItems: "end" }}>
+          <Field label="De"><TextInput type="date" value={de} onChange={(e) => setDe(e.target.value)} data-testid="eg-de" /></Field>
+          <Field label="Até"><TextInput type="date" value={ate} onChange={(e) => setAte(e.target.value)} data-testid="eg-ate" /></Field>
+          <Field label="Categoria">
+            <Select value={cat} onChange={(e) => setCat(e.target.value)} data-testid="eg-cat"><option value="">Todas</option>{(db.despesasCategorias || []).map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}</Select>
+          </Field>
+          <Field label="Tipo">
+            <Select value={rec} onChange={(e) => setRec(e.target.value)} data-testid="eg-rec"><option value="">Recorrentes e esporádicas</option><option value="recorrente">Só recorrentes</option><option value="esporadica">Só esporádicas</option></Select>
+          </Field>
+          <Field label="Situação">
+            <Select value={sit} onChange={(e) => setSit(e.target.value)} data-testid="eg-sit"><option value="">Todas</option><option value="pagas">Pagas</option><option value="abertas">Em aberto</option><option value="previstas">Previstas</option></Select>
+          </Field>
+        </div>
+        <div className="chip-row" style={{ margin: "8px 0" }}>
+          <span className="muted" style={{ marginRight: 6 }}>Período:</span>
+          {[3, 6, 12].map((n) => <button key={n} type="button" className="chip" data-eg-preset={n} onClick={() => preset(n)}>Próximos {n} meses</button>)}
+        </div>
+        <label className="checkbox-row"><input type="checkbox" checked={incPrev} onChange={(e) => setIncPrev(e.target.checked)} data-testid="eg-prev" /><span>Incluir meses futuros das recorrentes (previstos)</span></label>
+        <div style={{ display: "flex", gap: 8, margin: "10px 0" }}>
+          <BtnExportar onClick={exportar} total={linhas.length} testid="eg-exportar" />
+          <Btn variant="ghost" onClick={() => window.print()} data-testid="eg-imprimir"><Printer size={14} /> Imprimir / PDF</Btn>
+        </div>
+      </div>
+      <h3 className="panel-title">Extrato de gastos · {de ? fmtDateBR(de) : "início"} a {ate ? fmtDateBR(ate) : "sem limite"}</h3>
+      <div className="cards-grid">
+        <div className="stat-card stat-card-highlight"><span className="stat-label">Total do período</span><span className="stat-value" data-testid="eg-total">{fmtBRL(total)}</span></div>
+        <div className="stat-card"><span className="stat-label">Já pago</span><span className="stat-value" data-testid="eg-pago">{fmtBRL(pagas)}</span></div>
+        <div className="stat-card"><span className="stat-label">Em aberto (lançado)</span><span className="stat-value" data-testid="eg-aberto">{fmtBRL(abertas)}</span></div>
+        <div className="stat-card"><span className="stat-label">Previsto (recorrentes futuras)</span><span className="stat-value" data-testid="eg-prevsum">{fmtBRL(previstas)}</span></div>
+        <div className="stat-card"><span className="stat-label">Recorrentes</span><span className="stat-value">{fmtBRL(totRec)}</span><small>{fmtP(totRec)}</small></div>
+        <div className="stat-card"><span className="stat-label">Esporádicas</span><span className="stat-value">{fmtBRL(totEsp)}</span><small>{fmtP(totEsp)}</small></div>
+      </div>
+      {aDefinir > 0 && <p className="panel-note">{aDefinir} lançamento(s) estão “A definir” e entram como R$ 0,00 no total.</p>}
+      {linhas.length === 0 ? <EmptyState text="Nenhuma despesa nesse período com esses filtros." /> : (
+        <>
+          <GraficosDespesas itens={linhas} db={db} />
+          <h4 className="panel-title" style={{ marginTop: 16 }}>Por mês</h4>
+          <div className="table-scroll"><table className="table" data-testid="eg-por-mes">
+            <thead><tr><th>Mês</th><th>Lançamentos</th><th>Recorrentes</th><th>Esporádicas</th><th>Total</th><th>Acumulado</th></tr></thead>
+            <tbody>{porMes.map((x) => <tr key={x.m} data-eg-mes={x.m}><td>{monthLabel(x.m)}</td><td className="num">{x.qtd}</td><td className="num">{fmtBRL(x.rc)}</td><td className="num">{fmtBRL(x.es)}</td><td className="num strong">{fmtBRL(x.tot)}</td><td className="num">{fmtBRL(x.ac)}</td></tr>)}</tbody>
+            <tfoot><tr><td className="strong">Total</td><td className="num">{linhas.length}</td><td className="num">{fmtBRL(totRec)}</td><td className="num">{fmtBRL(totEsp)}</td><td className="num strong">{fmtBRL(total)}</td><td></td></tr></tfoot>
+          </table></div>
+          <h4 className="panel-title" style={{ marginTop: 16 }}>Por categoria</h4>
+          <div className="table-scroll"><table className="table" data-testid="eg-por-cat">
+            <thead><tr><th>Categoria</th><th>Lançamentos</th><th>Recorrentes</th><th>Esporádicas</th><th>Total</th><th>% do período</th></tr></thead>
+            <tbody>{porCat.map((g) => <tr key={g.nome} data-eg-cat={g.nome}><td className="strong">{g.nome}</td><td className="num">{g.qtd}</td><td className="num">{fmtBRL(g.rec)}</td><td className="num">{fmtBRL(g.esp)}</td><td className="num strong">{fmtBRL(g.total)}</td><td className="num">{fmtP(g.total)}</td></tr>)}</tbody>
+          </table></div>
+          <h4 className="panel-title" style={{ marginTop: 16 }}>Lançamentos do período</h4>
+          <div className="table-scroll"><table className="table" data-testid="eg-linhas">
+            <thead><tr><th>Vencimento</th><th>Descrição</th><th>Categoria</th><th>Tipo</th><th>Situação</th><th>Valor</th><th>Acumulado</th></tr></thead>
+            <tbody>{linhas.map((d) => (
+              <tr key={d.id} data-eg-linha={d.descricao} data-previsto={d.previsto ? "1" : undefined} style={d.previsto ? { opacity: 0.65 } : undefined}>
+                <td>{fmtDateBR(d.dataVencimento)}</td><td>{d.descricao}</td><td>{despesaCategoriaNome(db, d.categoriaId)}</td><td>{d.recorrente ? "Recorrente" : "Esporádica"}</td>
+                <td><Tag tone={d.rot === "Atrasada" ? "negative" : d.rot === "Paga" ? "positive" : null}>{d.rot}</Tag></td>
+                <td className="num">{Number(d.valor) > 0 ? fmtBRL(d.valor) : <span className="muted">A definir</span>}</td><td className="num">{fmtBRL(d.acum)}</td>
+              </tr>))}</tbody>
+          </table></div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function FinanceiroPage({ db, mutate, user }) {
   const [tab, setTab] = useState("despesas");
   if (user.papel !== "diretora") {
@@ -5180,6 +5391,7 @@ function FinanceiroPage({ db, mutate, user }) {
   }
   const tabs = [
     { id: "despesas", label: "Despesas / Contas a pagar", icon: Receipt },
+    { id: "extratogastos", label: "Extrato de gastos", icon: Receipt },
     { id: "recorrentes", label: "Recorrentes", icon: Receipt },
     { id: "orcamento", label: "Orçamento por categoria", icon: Scale },
     { id: "categorias", label: "Categorias de despesa", icon: TagIcon },
@@ -5200,6 +5412,7 @@ function FinanceiroPage({ db, mutate, user }) {
         ))}
       </div>
       {tab === "despesas" && <DespesasPage db={db} mutate={mutate} />}
+      {tab === "extratogastos" && <ExtratoGastosPanel db={db} />}
       {tab === "recorrentes" && <RecorrentesPanel db={db} />}
       {tab === "orcamento" && <OrcamentoPanel db={db} mutate={mutate} />}
       {tab === "categorias" && (
