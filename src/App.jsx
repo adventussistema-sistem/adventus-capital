@@ -2473,7 +2473,7 @@ function OperacaoCompletaForm({ db, editingOp, editingHon, onSave, onCancel, use
     valorHonorario: editingHon?.valorHonorario ?? "",
     valorParceiro: editingHon?.valorParceiro ?? "",
     imposto: editingHon?.imposto ?? "",
-    colaboradorId: editingHon?.colaboradorId || (user.papel === "lider" || user.papel === "colaborador" ? user.colaboradorId : ""),
+    colaboradorId: editingHon ? editingHon.colaboradorId || "" : user.papel === "lider" || user.papel === "colaborador" ? user.colaboradorId : "",
     liderId: editingHon?.liderId || (user.papel === "lider" ? user.colaboradorId : user.papel === "colaborador" ? ownRecord?.liderId || "" : ""),
     // Crédito próprio (sem honorário do cliente) + pagamento do cliente
     creditoProprio:
@@ -2568,7 +2568,7 @@ function OperacaoCompletaForm({ db, editingOp, editingHon, onSave, onCancel, use
 
   // Projeção da meta mensal do consultor
   const ym = monthKey(form.dataCredito);
-  const outrosDoMes = db.honorarios.filter(
+  const outrosDoMes = !form.colaboradorId ? [] : db.honorarios.filter(
     (h) => h.colaboradorId === form.colaboradorId && monthKey(h.dataCredito) === ym && h.id !== (editingHon && editingHon.id)
   );
   const brutoAcumulado = outrosDoMes.reduce((s, h) => s + (Number(h.valorHonorario) || 0), 0) + (Number(form.valorHonorario) || 0);
@@ -2597,7 +2597,6 @@ function OperacaoCompletaForm({ db, editingOp, editingHon, onSave, onCancel, use
           return;
         }
         setErroForm("");
-        if (!cp && !form.colaboradorId) return;
         if (cp && Number(form.valorTotalCliente) > 0 && form.recebiveis.length === 0) return;
         if (!cp && form.honForma === "parcelado" && Number(form.valorHonorario) > 0 && form.honRecebiveis.length === 0) return;
         onSave({
@@ -2736,9 +2735,9 @@ function OperacaoCompletaForm({ db, editingOp, editingHon, onSave, onCancel, use
       </Field>
         </>
       )}
-      <Field label={form.creditoProprio ? "Colaborador responsável (opcional)" : "Colaborador responsável"}>
-        <Select value={form.colaboradorId} onChange={(e) => setForm({ ...form, colaboradorId: e.target.value })} required={!form.creditoProprio} disabled={user.papel === "colaborador"}>
-          <option value="">{form.creditoProprio ? "Nenhum" : "Selecione"}</option>
+      <Field label="Colaborador responsável (opcional)" hint="Deixe “Sem consultor” quando a operação não tem consultor — nesse caso não há comissão de consultor">
+        <Select value={form.colaboradorId} onChange={(e) => setForm({ ...form, colaboradorId: e.target.value })} disabled={user.papel === "colaborador"} data-f="consultor">
+          <option value="">Sem consultor (sem comissão)</option>
           {colaboradorOptions.map((c) => (
             <option key={c.id} value={c.id}>{c.nome}</option>
           ))}
