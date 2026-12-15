@@ -165,6 +165,17 @@ const DEFAULT_DESPESAS_CATEGORIAS = () => [
   { id: uid(), nome: "Outros", tipo: "variavel" },
 ];
 const DESPESA_TIPO_LABEL = { fixa: "Fixa", variavel: "Variável" };
+// forma de pagamento de cada despesa + o dado que o financeiro precisa na hora de pagar
+const FORMAS_PAGAMENTO = [
+  { id: "boleto", label: "Boleto", campo: "Código de barras / linha digitável", dica: "Cole aqui o código do boleto para copiar na hora de pagar" },
+  { id: "pix", label: "Pix", campo: "Chave Pix (ou Pix copia e cola)", dica: "Chave do favorecido ou código Pix copia e cola" },
+  { id: "transferencia", label: "Transferência (TED/DOC)", campo: "Dados da conta (banco, agência, conta)", dica: "Banco, agência, conta e titular" },
+  { id: "cartao", label: "Cartão", campo: "Cartão / observação", dica: "Ex.: cartão final 1234" },
+  { id: "debito", label: "Débito automático", campo: "Conta debitada", dica: "Ex.: conta Sicoob" },
+  { id: "dinheiro", label: "Dinheiro", campo: "Observação", dica: "" },
+  { id: "outro", label: "Outro", campo: "Detalhes do pagamento", dica: "" },
+];
+const formaPagLabel = (id) => FORMAS_PAGAMENTO.find((f) => f.id === id)?.label || "";
 // categorias que o gerente pediu para medir o gasto de cada setor (o botão "Adicionar sugeridas" só cria as que faltam)
 const CATEGORIAS_DESPESA_SUGERIDAS = [
   { nome: "Material de escritório", tipo: "variavel" },
@@ -206,7 +217,7 @@ function gerarPrevistas(despesas, limite) {
       if (existentes.has(v.slice(0, 7))) continue;
       const valorRef = ultimo.valorVariavel ? 0 : Number(ultimo.valor) || 0;
       out.push({ id: "prev-" + k + "-" + v, descricao: ultimo.descricao, categoriaId: ultimo.categoriaId, valor: valorRef, dataVencimento: v, fornecedor: ultimo.fornecedor || "",
-        observacao: ultimo.observacao || "", recorrente: true, recorrenteAte: ate, valorVariavel: !!ultimo.valorVariavel, pago: false, dataPagamento: null, previsto: true, status: "previsto" });
+        observacao: ultimo.observacao || "", formaPagamento: ultimo.formaPagamento || "", codigoPagamento: ultimo.formaPagamento === "boleto" ? "" : ultimo.codigoPagamento || "", recorrente: true, recorrenteAte: ate, valorVariavel: !!ultimo.valorVariavel, pago: false, dataPagamento: null, previsto: true, status: "previsto" });
     }
   });
   return out;
@@ -266,7 +277,7 @@ function proximaRecorrente(despesas, d) {
     (serieDespesa(x) === serie || (normTxt(x.descricao) === normTxt(d.descricao) && x.categoriaId === d.categoriaId)));
   if (jaExiste) return null;
   return { id: uid(), descricao: d.descricao, categoriaId: d.categoriaId, valor: d.valorVariavel ? 0 : Number(d.valor) || 0, dataVencimento: venc,
-    fornecedor: d.fornecedor || "", observacao: d.observacao || "", recorrente: true, recorrenteAte: d.recorrenteAte || null, valorVariavel: !!d.valorVariavel, serieId: serie, pago: false, dataPagamento: null, geradaAuto: true };
+    fornecedor: d.fornecedor || "", observacao: d.observacao || "", recorrente: true, recorrenteAte: d.recorrenteAte || null, valorVariavel: !!d.valorVariavel, serieId: serie, formaPagamento: d.formaPagamento || "", codigoPagamento: d.formaPagamento === "boleto" ? "" : d.codigoPagamento || "", pago: false, dataPagamento: null, geradaAuto: true };
 }
 
 const DEFAULT_PREMIOS_ROLETA = () => [
@@ -4060,6 +4071,8 @@ function DespesaForm({ db, editing, onSave, onCancel, iniciarRecorrente = false 
       recorrente: !!iniciarRecorrente,
       valorVariavel: false,
       recorrenteAte: null,
+      formaPagamento: "",
+      codigoPagamento: "",
       observacao: "",
     }
   );
@@ -4099,8 +4112,22 @@ function DespesaForm({ db, editing, onSave, onCancel, iniciarRecorrente = false 
       <Field label="Fornecedor / beneficiário (opcional)">
         <TextInput value={form.fornecedor} onChange={(e) => setForm({ ...form, fornecedor: e.target.value })} />
       </Field>
-      <Field label="Observação (opcional)">
-        <TextInput value={form.observacao} onChange={(e) => setForm({ ...form, observacao: e.target.value })} />
+      <Field label="Forma de pagamento (opcional)">
+        <Select value={form.formaPagamento || ""} onChange={(e) => setForm({ ...form, formaPagamento: e.target.value })} data-testid="despesa-forma">
+          <option value="">Não definida</option>
+          {FORMAS_PAGAMENTO.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+        </Select>
+      </Field>
+      {form.formaPagamento && (() => {
+        const fp = FORMAS_PAGAMENTO.find((f) => f.id === form.formaPagamento);
+        return (
+          <Field label={fp.campo + " (opcional)"} hint={fp.dica || null}>
+            <TextInput value={form.codigoPagamento || ""} onChange={(e) => setForm({ ...form, codigoPagamento: e.target.value })} data-testid="despesa-codigo" autoComplete="off" />
+          </Field>
+        );
+      })()}
+      <Field label="Observação / nota (opcional)">
+        <TextInput value={form.observacao} onChange={(e) => setForm({ ...form, observacao: e.target.value })} data-testid="despesa-obs" />
       </Field>
       <label className="checkbox-row">
         <input type="checkbox" checked={!!form.recorrente} onChange={(e) => setForm({ ...form, recorrente: e.target.checked })} />
@@ -4242,6 +4269,70 @@ function DespesasCategoriasList({ items, onAdd, onEdit, onDelete, onAddSugeridas
   );
 }
 
+function CopiarBtn({ texto, label = "Copiar" }) {
+  const [ok, setOk] = useState(false);
+  const copiar = async () => {
+    try { await navigator.clipboard.writeText(texto); }
+    catch (_e) { const t = document.createElement("textarea"); t.value = texto; document.body.appendChild(t); t.select(); try { document.execCommand("copy"); } catch (_e2) { /* sem clipboard */ } document.body.removeChild(t); }
+    setOk(true); setTimeout(() => setOk(false), 1800);
+  };
+  return <button type="button" className="btn btn-ghost btn-sm" onClick={copiar} data-testid="copiar-codigo">{ok ? "Copiado ✓" : label}</button>;
+}
+
+// cartão lateral com tudo de uma despesa: pagamento, código para copiar, notas e ações
+function DespesaDetalhe({ db, d, onClose, onEditar, onBaixar }) {
+  useEffect(() => {
+    const k = (e) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", k);
+    return () => document.removeEventListener("keydown", k);
+  }, [onClose]);
+  const status = d.previsto ? "previsto" : despesaStatus(d);
+  const fp = FORMAS_PAGAMENTO.find((f) => f.id === d.formaPagamento);
+  const linha = (rot, val) => (val ? <div className="drawer-row"><span>{rot}</span><strong>{val}</strong></div> : null);
+  return (
+    <>
+      <div className="drawer-overlay no-print" onClick={onClose} data-testid="detalhe-overlay" />
+      <aside className="drawer no-print" role="dialog" aria-label="Detalhes da despesa" data-testid="despesa-detalhe">
+        <div className="drawer-head">
+          <div>
+            <h3 className="panel-title" style={{ margin: 0 }}>{d.descricao}</h3>
+            <Tag tone={status === "atrasado" ? "negative" : status === "pago" ? "positive" : status === "hoje" ? "brass" : null}>{d.previsto ? "Prevista" : DESPESA_STATUS_LABEL[status]}</Tag>{" "}
+            {d.recorrente ? <Tag tone="blue">{d.recorrenteAte ? `Recorrente até ${fmtDateBR(d.recorrenteAte)}` : "Recorrente"}</Tag> : <Tag>Esporádica</Tag>}
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Fechar" data-testid="detalhe-fechar">✕</button>
+        </div>
+        <div className="drawer-valor num">{Number(d.valor) > 0 ? fmtBRL(d.valor) : <span className="muted">Valor a definir</span>}</div>
+        {linha("Vencimento", fmtDateBR(d.dataVencimento))}
+        {d.pago && linha("Pago em", d.dataPagamento ? fmtDateBR(d.dataPagamento) : "")}
+        {linha("Categoria", `${despesaCategoriaNome(db, d.categoriaId)} (${DESPESA_TIPO_LABEL[despesaCategoriaTipo(db, d.categoriaId)] || "—"})`)}
+        {linha("Fornecedor", d.fornecedor)}
+        <h4 className="panel-title" style={{ fontSize: 14, marginTop: 16 }}>Como pagar</h4>
+        {fp ? (
+          <>
+            {linha("Forma de pagamento", fp.label)}
+            {d.codigoPagamento ? (
+              <div className="drawer-codigo" data-testid="detalhe-codigo">
+                <span className="muted">{fp.campo}</span>
+                <code>{d.codigoPagamento}</code>
+                <CopiarBtn texto={d.codigoPagamento} label={d.formaPagamento === "pix" ? "Copiar chave" : d.formaPagamento === "boleto" ? "Copiar código" : "Copiar"} />
+              </div>
+            ) : <p className="muted">Sem {fp.campo.toLowerCase()} cadastrado{d.formaPagamento === "boleto" ? " — o boleto deste mês ainda não foi informado" : ""}.</p>}
+          </>
+        ) : <p className="muted">Forma de pagamento ainda não definida. Use Editar para informar boleto, Pix etc.</p>}
+        {d.observacao && (<><h4 className="panel-title" style={{ fontSize: 14, marginTop: 16 }}>Notas</h4><p style={{ whiteSpace: "pre-wrap", margin: 0 }} data-testid="detalhe-obs">{d.observacao}</p></>)}
+        {d.previsto ? (
+          <p className="panel-note">Lançamento previsto da recorrente. Ele vira despesa de verdade quando o mês anterior for pago.</p>
+        ) : (
+          <div className="drawer-actions">
+            {!d.pago && <DataConfirmBtn label="Marcar pago" onConfirm={onBaixar} />}
+            <Btn onClick={onEditar} data-testid="detalhe-editar"><Pencil size={14} /> Editar</Btn>
+          </div>
+        )}
+      </aside>
+    </>
+  );
+}
+
 function DespesasPage({ db, mutate }) {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -4249,6 +4340,7 @@ function DespesasPage({ db, mutate }) {
   const [filter, setFilter] = useState("todos");
   const [tipoFiltro, setTipoFiltro] = useState("todos"); // todos | recorrente | esporadica
   const [agrupar, setAgrupar] = useState("mes"); // mes | tipo | categoria | nenhum
+  const [detalheId, setDetalheId] = useState(null);
   const [prev, setPrev] = useState(false); // incluir meses futuros das recorrentes (previstos)
   const [graf, setGraf] = useState(false);
   const F0 = { busca: "", cat: "", tipoCat: "", forn: "", de: "", ate: "", urg: "", prazo: "", valor: "", ordem: "urgente" };
@@ -4348,8 +4440,8 @@ function DespesasPage({ db, mutate }) {
     ? [...pg.fatia.reduce((m, d) => { const k = chaveGrupo(d); if (!m.has(k)) m.set(k, []); m.get(k).push(d); return m; }, new Map()).entries()]
         .map(([k, itens]) => ({ chave: k, nome: agrupar === "mes" ? monthLabel(k) : k, itens }))
     : [{ chave: "_", nome: null, itens: pg.fatia }];
-  const exportar = () => baixarCSV("despesas", ["Vencimento", "Descrição", "Tipo", "Categoria", "Fornecedor", "Valor", "Status", "Data do pagamento"],
-    filtered.map((d) => [fmtDateBR(d.dataVencimento), d.descricao, d.recorrente ? "Recorrente" : "Esporádica", despesaCategoriaNome(db, d.categoriaId), d.fornecedor || "", Number(d.valor) > 0 ? Number(d.valor) : "", d.previsto ? "Prevista" : DESPESA_STATUS_LABEL[d.status], d.dataPagamento ? fmtDateBR(d.dataPagamento) : ""]));
+  const exportar = () => baixarCSV("despesas", ["Vencimento", "Descrição", "Tipo", "Categoria", "Fornecedor", "Valor", "Status", "Data do pagamento", "Forma de pagamento", "Código / chave"],
+    filtered.map((d) => [fmtDateBR(d.dataVencimento), d.descricao, d.recorrente ? "Recorrente" : "Esporádica", despesaCategoriaNome(db, d.categoriaId), d.fornecedor || "", Number(d.valor) > 0 ? Number(d.valor) : "", d.previsto ? "Prevista" : DESPESA_STATUS_LABEL[d.status], d.dataPagamento ? fmtDateBR(d.dataPagamento) : "", formaPagLabel(d.formaPagamento), d.codigoPagamento || ""]));
 
   return (
     <div>
@@ -4505,7 +4597,9 @@ function DespesasPage({ db, mutate }) {
                 <tr key={d.id} data-despesa={d.descricao} data-previsto={d.previsto ? "1" : undefined} data-tipo-linha={d.recorrente ? "recorrente" : "esporadica"} style={d.previsto ? { opacity: 0.6 } : undefined}>
                   <td>{new Date(d.dataVencimento + "T00:00:00").toLocaleDateString("pt-BR")}</td>
                   <td>
-                    {d.descricao} {d.recorrente ? <Tag tone="blue">{d.recorrenteAte ? `Recorrente até ${monthLabel(d.recorrenteAte.slice(0, 7))}` : "Recorrente"}</Tag> : <Tag>Esporádica</Tag>}
+                    <button type="button" className="link-btn desc-link" onClick={() => setDetalheId(d.id)} data-testid="abrir-detalhe" title="Ver detalhes e como pagar">{d.descricao}</button>{" "}
+                    {d.formaPagamento && <Tag>{formaPagLabel(d.formaPagamento)}</Tag>}{" "}
+                    {d.recorrente ? <Tag tone="blue">{d.recorrenteAte ? `Recorrente até ${monthLabel(d.recorrenteAte.slice(0, 7))}` : "Recorrente"}</Tag> : <Tag>Esporádica</Tag>}
                   </td>
                   <td>
                     <Tag tone={despesaCategoriaTipo(db, d.categoriaId) === "fixa" ? "brass" : null}>{despesaCategoriaNome(db, d.categoriaId)}</Tag>
@@ -4546,6 +4640,19 @@ function DespesasPage({ db, mutate }) {
         </table>
       )}
       <Paginacao pg={pg} testid="despesas-pag" />
+      {detalheId && (() => {
+        const dd = filtered.find((x) => x.id === detalheId) || (db.despesas || []).find((x) => x.id === detalheId);
+        if (!dd) return null;
+        return (
+          <DespesaDetalhe
+            db={db}
+            d={dd.status !== undefined || dd.previsto ? dd : { ...dd, status: despesaStatus(dd) }}
+            onClose={() => setDetalheId(null)}
+            onEditar={() => { setDetalheId(null); setEditingId(dd.id); setNovaRec(false); setShowForm(true); window.scrollTo && window.scrollTo({ top: 0, behavior: "smooth" }); }}
+            onBaixar={(data) => { baixar(dd, data); setDetalheId(null); }}
+          />
+        );
+      })()}
     </div>
   );
 }
@@ -11283,6 +11390,18 @@ export function AppStyles() {
       .stat-label { font-size: 12px; color: var(--text-muted); }
       .stat-value { font-family: inherit; font-size: 22px; font-weight: 650; letter-spacing: -0.015em; color: var(--ink); }
       .panel { border-radius: 16px; padding: 24px; margin-bottom: 22px; box-shadow: none; }
+      .desc-link { font: inherit; font-weight: 600; color: var(--ink); text-align: left; background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+      .desc-link:hover { text-decoration-color: var(--brass); }
+      .drawer-overlay { position: fixed; inset: 0; background: rgba(11,18,32,0.28); z-index: 80; }
+      .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -18px 0 40px -20px rgba(11,18,32,0.35); z-index: 81; padding: 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+      .drawer-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 6px; }
+      .drawer-valor { font-size: 26px; font-weight: 650; color: var(--ink); margin: 4px 0 10px; }
+      .drawer-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+      .drawer-row span { color: var(--text-muted); }
+      .drawer-codigo { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px dashed var(--brass); border-radius: 10px; background: var(--paper); margin-top: 8px; }
+      .drawer-codigo code { word-break: break-all; font-size: 13px; user-select: all; }
+      .drawer-actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+      @media (max-width: 720px) { .drawer { top: auto; left: 0; width: 100vw; max-height: 82vh; border-left: none; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; box-shadow: 0 -18px 40px -20px rgba(11,18,32,0.35); } }
       .panel-title { font-family: inherit; font-size: 16px; font-weight: 650; letter-spacing: -0.01em; color: var(--ink); margin-bottom: 8px; }
       .panel-note { font-size: 13px; line-height: 1.5; }
       .subtabs { gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 22px; flex-wrap: wrap; }
