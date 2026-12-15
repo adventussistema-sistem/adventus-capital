@@ -4269,6 +4269,25 @@ function DespesasCategoriasList({ items, onAdd, onEdit, onDelete, onAddSugeridas
   );
 }
 
+// janela de edição por cima da lista (não precisa subir a página para editar)
+function ModalForm({ titulo, onClose, children }) {
+  useEffect(() => {
+    const k = (e) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", k);
+    return () => document.removeEventListener("keydown", k);
+  }, [onClose]);
+  return (
+    <>
+      <div className="drawer-overlay no-print" data-testid="modal-overlay" />
+      <div className="modal-janela no-print" role="dialog" aria-modal="true" aria-label={titulo} data-testid="modal-form">
+        <div className="drawer-head"><h3 className="panel-title" style={{ margin: 0 }}>{titulo}</h3>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Fechar" data-testid="modal-fechar">✕</button></div>
+        {children}
+      </div>
+    </>
+  );
+}
+
 function CopiarBtn({ texto, label = "Copiar" }) {
   const [ok, setOk] = useState(false);
   const copiar = async () => {
@@ -4469,7 +4488,9 @@ function DespesasPage({ db, mutate }) {
       )}
 
       {(showForm || editingId) && (
-        <DespesaForm key={`${editingId || "nova"}-${novaRec}`} db={db} editing={editing} iniciarRecorrente={novaRec} onCancel={() => { setShowForm(false); setEditingId(null); setNovaRec(false); }} onSave={save} />
+        <ModalForm titulo={editing ? "Editar despesa" : novaRec ? "Nova despesa recorrente" : "Nova despesa"} onClose={() => { setShowForm(false); setEditingId(null); setNovaRec(false); }}>
+          <DespesaForm key={`${editingId || "nova"}-${novaRec}`} db={db} editing={editing} iniciarRecorrente={novaRec} onCancel={() => { setShowForm(false); setEditingId(null); setNovaRec(false); }} onSave={save} />
+        </ModalForm>
       )}
 
       <CarteiraComposicao
@@ -4648,7 +4669,7 @@ function DespesasPage({ db, mutate }) {
             db={db}
             d={dd.status !== undefined || dd.previsto ? dd : { ...dd, status: despesaStatus(dd) }}
             onClose={() => setDetalheId(null)}
-            onEditar={() => { setDetalheId(null); setEditingId(dd.id); setNovaRec(false); setShowForm(true); window.scrollTo && window.scrollTo({ top: 0, behavior: "smooth" }); }}
+            onEditar={() => { setDetalheId(null); setEditingId(dd.id); setNovaRec(false); setShowForm(true); }}
             onBaixar={(data) => { baixar(dd, data); setDetalheId(null); }}
           />
         );
@@ -11394,6 +11415,8 @@ export function AppStyles() {
       .desc-link:hover { text-decoration-color: var(--brass); }
       .drawer-overlay { position: fixed; inset: 0; background: rgba(11,18,32,0.28); z-index: 80; }
       .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -18px 0 40px -20px rgba(11,18,32,0.35); z-index: 81; padding: 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+      .modal-janela { position: fixed; z-index: 82; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(720px, 94vw); max-height: 90vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-md); padding: 20px 22px; }
+      .modal-janela .panel { border: none; box-shadow: none; padding: 0; margin: 10px 0 0; }
       .drawer-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 6px; }
       .drawer-valor { font-size: 26px; font-weight: 650; color: var(--ink); margin: 4px 0 10px; }
       .drawer-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
